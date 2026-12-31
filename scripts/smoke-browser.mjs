@@ -331,7 +331,7 @@ async function selectTerminalText(cdp, sessionId, targetText = 'Compilation succ
     const screen = document.querySelector('#terminal-container .xterm-screen')?.getBoundingClientRect();
     if (row < 0 || !screen || !state?.cols || !state?.rows) return null;
     const column = state.visibleLines[row].indexOf(${targetLiteral});
-    return { row, column, cols: state.cols, rows: state.rows, screen: { x: screen.x, y: screen.y, width: screen.width, height: screen.height } };
+    return { row, column, viewportY: state.viewportY, cols: state.cols, rows: state.rows, screen: { x: screen.x, y: screen.y, width: screen.width, height: screen.height } };
   })()`), `visible terminal line ${targetText}`, 5_000);
   await evaluate(cdp, sessionId,
     `document.getElementById('terminal-container')?.__browserCppClearTerminalSelection?.()`);
@@ -363,7 +363,7 @@ async function selectTerminalText(cdp, sessionId, targetText = 'Compilation succ
     `document.getElementById('terminal-container')?.__browserCppReadTerminalSelection?.() || null`),
   'logical terminal selection', 5_000);
   assert(selection?.hasSelection && selection.text.includes(targetText),
-    `Mouse drag did not select ${JSON.stringify(targetText)}: ${JSON.stringify(selection)}`);
+    `Mouse drag did not select ${JSON.stringify(targetText)}: ${JSON.stringify({ target, selection })}`);
   let paint;
   try {
     paint = await waitFor(async () => {
@@ -384,16 +384,22 @@ async function dragTerminalHeader(cdp, sessionId, deltaY) {
     const header = document.getElementById('terminal-panel-header');
     const panel = document.getElementById('terminal-panel');
     const container = document.getElementById('terminal-container');
-    if (!header || !panel || !container) return null;
-    const headerRect = header.getBoundingClientRect();
+    const title = header?.querySelector('.terminal-title > span');
+    if (!header || !panel || !container || !title) return null;
+    const titleRect = title.getBoundingClientRect();
+    const x = titleRect.left + (titleRect.width / 2);
+    const y = titleRect.top + (titleRect.height / 2);
+    const hit = document.elementFromPoint(x, y);
     return {
-      x: headerRect.left + (headerRect.width * 0.25),
-      y: headerRect.top + (headerRect.height / 2),
+      x,
+      y,
+      targetIsDraggable: !!hit && header.contains(hit) && !hit.closest('button'),
       panelHeight: panel.getBoundingClientRect().height,
       containerHeight: container.getBoundingClientRect().height,
     };
   })()`);
   assert(start, 'Terminal resize controls did not render');
+  assert(start.targetIsDraggable, 'Terminal resize title is not a draggable target');
 
   const endY = start.y + deltaY;
   await cdp.send('Input.dispatchMouseEvent', {
@@ -1139,10 +1145,11 @@ int main() {
     const helpOutput = await waitFor(async () => {
       const output = await evaluate(cdp, sessionId,
         `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
-      return output.includes('Available commands:') && output.includes('g++') ? output : null;
+      return output.includes('Available commands:') && output.includes('Show this message') && output.trimEnd().endsWith('$')
+        ? output : null;
     }, 'real help output in terminal buffer', 5_000);
-    assert(helpOutput.includes('Run the last compiled binary'),
-      'Real help output is missing the run-command description');
+    assert(helpOutput.replace(/\n/g, '').includes('Run the last compiled binary'),
+      `Real help output is missing the run-command description: ${JSON.stringify(helpOutput)}`);
     const monochromeTerminalSelections = {
       'monochrome-light': { background: '#999999', foreground: '#000000', inactiveBackground: '#bbbbbb' },
       'monochrome-dark': { background: '#555555', foreground: '#ffffff', inactiveBackground: '#707070' },
@@ -1202,7 +1209,7 @@ int main() {
       assert(selection.theme.selectionBackground === terminalColors.background,
         `${themeId} terminal active selection background is incorrect`);
       assert(selection.theme.selectionForeground === terminalColors.foreground,
-        `${themeId} terminal selection foreground is incorrect`);
+        `${themeId} terminal selection foreground is incorrect: ${JSON.stringify({ actual: selection.theme.selectionForeground, expected: terminalColors.foreground })}`);
       assert(selection.theme.selectionInactiveBackground === terminalColors.inactiveBackground,
         `${themeId} terminal inactive selection background is incorrect`);
       assert(selection.text.includes(targetText),
