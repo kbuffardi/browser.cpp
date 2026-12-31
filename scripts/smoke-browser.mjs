@@ -606,6 +606,7 @@ function createChromeStorageStubSource({ fakeWorker = true, stubChrome = true, w
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const workspaceBytes = new Map();
+    const workspaceModified = new Map();
     const workspaceDirs = new Set(['']);
 
     function normalizePath(value) {
@@ -639,6 +640,7 @@ function createChromeStorageStubSource({ fakeWorker = true, stubChrome = true, w
       const normalized = normalizePath(path);
       ensureDir(parentPath(normalized));
       workspaceBytes.set(normalized, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+      workspaceModified.set(normalized, Math.max(Date.now(), (workspaceModified.get(normalized) || 0) + 1));
     }
 
     function bytesFromChunk(chunk) {
@@ -703,7 +705,7 @@ function createChromeStorageStubSource({ fakeWorker = true, stubChrome = true, w
         name,
         async getFile() {
           const bytes = workspaceBytes.get(normalized) || new Uint8Array(0);
-          return new File([bytes], name, { lastModified: Date.now() });
+          return new File([bytes], name, { lastModified: workspaceModified.get(normalized) || 0 });
         },
         async createWritable() {
           let staged = workspaceBytes.get(normalized) || new Uint8Array(0);
@@ -752,6 +754,7 @@ function createChromeStorageStubSource({ fakeWorker = true, stubChrome = true, w
         async removeEntry(childName) {
           const childPath = normalizePath(normalized ? normalized + '/' + childName : childName);
           workspaceBytes.delete(childPath);
+          workspaceModified.delete(childPath);
           workspaceDirs.delete(childPath);
         },
         async *entries() {
@@ -1522,6 +1525,19 @@ async function runSmoke(cdp, sessionId) {
     stubChrome: false,
     workspaceFiles: { 'main.cpp': 'int main() {}' },
   }));
+  const fileTimestamps = await evaluate(cdp, sessionId, `(async () => {
+    const directory = await showDirectoryPicker();
+    const handle = await directory.getFileHandle('main.cpp');
+    const before = (await handle.getFile()).lastModified;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const unchanged = (await handle.getFile()).lastModified === before;
+    const writer = await handle.createWritable();
+    await writer.write('int main() {}');
+    await writer.close();
+    return { unchanged, changed: (await handle.getFile()).lastModified > before };
+  })()`, { awaitPromise: true });
+  assert(fileTimestamps.unchanged && fileTimestamps.changed,
+    `Smoke workspace file modification times are incorrect: ${JSON.stringify(fileTimestamps)}`);
   await evaluate(cdp, sessionId, `document.getElementById('btn-open').click()`);
   await waitFor(async () => {
     return evaluate(cdp, sessionId,
