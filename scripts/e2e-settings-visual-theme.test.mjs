@@ -129,11 +129,11 @@ test('monochrome editor selections share the highest-contrast background without
   }
 });
 
-test('Monaco selection smoke hook reads a real editor selection', async () => {
+test('Monaco selection smoke hook reads real editor selections', async () => {
   const editor = await readFile(new URL('../src/ui/editor.js', import.meta.url), 'utf8');
-  assert.match(editor, /_editor\.setSelection\(new monaco\.Range\(/);
+  assert.match(editor, /_editor\.setSelections\(\[new monaco\.Selection\(/);
   assert.match(editor, /editorNode\.querySelector\('\.view-overlays \.selected-text'\)/);
-  assert.match(editor, /editorNode\.querySelector\('\.view-lines \.view-line span'\)/);
+  assert.match(editor, /editorNode\.querySelectorAll\('\.view-lines \.view-line span'\)/);
   assert.doesNotMatch(editor, /document\.createElement\('div'\)/);
 });
 

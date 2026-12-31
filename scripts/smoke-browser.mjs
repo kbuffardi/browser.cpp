@@ -5,11 +5,15 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { getVisualTheme } from '../src/ui/themes.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = process.env.BROWSER_SMOKE_DIST_DIR || path.join(repoRoot, 'dist');
 const target = process.argv[2] || 'chrome';
 const timeoutMs = Number(process.env.BROWSER_SMOKE_TIMEOUT_MS || 180_000);
+const trace = (message) => {
+  if (process.env.BROWSER_SMOKE_TRACE === '1') console.log(message);
+};
 
 const BROWSER_CONFIG = {
   chrome: {
@@ -318,6 +322,11 @@ async function replaceEditorText(cdp, sessionId, source) {
     nativeVirtualKeyCode: 65, modifiers: selectAllModifier,
   }, sessionId);
   await cdp.send('Input.insertText', { text: source }, sessionId);
+  const contents = await evaluate(cdp, sessionId,
+    `document.getElementById('editor-container')?.__browserCppReadEditorText?.()`);
+  const normalizeIndentation = (text) => text.split('\n').map((line) => line.trim()).join('\n').trim();
+  assert(typeof contents === 'string' && normalizeIndentation(contents) === normalizeIndentation(source),
+    `Could not replace the editor contents: ${JSON.stringify(contents)}`);
 }
 
 async function selectTerminalText(cdp, sessionId, targetText = 'Compilation successful.') {
@@ -993,6 +1002,7 @@ int main() {
 
   const hasEditor = await evaluate(cdp, sessionId, `!!document.querySelector('.monaco-editor')`);
   assert(hasEditor, 'Monaco editor did not render');
+  trace('Hosted editor loaded.');
 
   const grownTerminal = await dragTerminalHeader(cdp, sessionId, -60);
   assert(grownTerminal.panelHeight > grownTerminal.before.panelHeight,
@@ -1010,6 +1020,7 @@ int main() {
     const screen = container?.querySelector('.xterm-screen');
     return !!screen && screen.getBoundingClientRect().height <= container.clientHeight + 1;
   })()`), 'terminal grid to fit the resized panel', 5_000);
+  trace('Hosted terminal resize passed.');
 
   if (process.env.BROWSER_SMOKE_ONLY === 'terminal-resize') {
     console.log(`Terminal resize drag smoke passed: ${JSON.stringify({ grownTerminal, shrunkTerminal })}`);
@@ -1161,6 +1172,7 @@ int main() {
     };
     let previousSelection = null;
     for (const themeId of ['vs', 'hc-light', 'browser-cpp-dark', 'vs-dark', 'hc-black', 'monochrome-light', 'monochrome-dark']) {
+      trace(`Checking hosted theme ${themeId}.`);
       await evaluate(cdp, sessionId, `document.querySelector('input[name="visual-theme"][value="${themeId}"]')?.click()`);
       await waitFor(async () => evaluate(
         cdp,
@@ -1172,6 +1184,12 @@ int main() {
       `${themeId} computed Monaco selection styles`, 5_000);
       assert(monacoColors?.background && monacoColors.foreground && monacoColors.inactiveBackground,
         `${themeId} Monaco selection styles were not computed`);
+      const editorSelection = getVisualTheme(themeId).editorSelection ?? getVisualTheme(themeId).selection;
+      assert(monacoColors.foregrounds?.length === 2 &&
+        monacoColors.foregrounds.every((color) => color === editorSelection.foreground),
+      `${themeId} selected Monaco text has the wrong foreground: ${JSON.stringify(monacoColors.foregrounds)}`);
+      assert(!monacoColors.unselectedStyled && monacoColors.cleared,
+        `${themeId} Monaco selection styling leaked onto unselected text`);
       if (themeId.startsWith('monochrome-')) {
         const expectedBackground = themeId === 'monochrome-light' ? '#bbbbbb' : '#555555';
         assert(monacoColors.background === expectedBackground,
@@ -1188,9 +1206,9 @@ int main() {
         })()`);
         assert(editorTextColors.length > 0, `${themeId} rendered no Monaco text spans`);
         assert(editorTextColors.every((color) => {
-          const channels = color.match(/[\\d.]+/g)?.map(Number);
+          const channels = color.match(/[\d.]+/g)?.map(Number);
           return channels?.length >= 3 && channels[0] === channels[1] && channels[1] === channels[2];
-        }), `${themeId} Monaco text contains chromatic syntax or bracket colors`);
+        }), `${themeId} Monaco text contains chromatic syntax or bracket colors: ${JSON.stringify(editorTextColors)}`);
       }
       const terminalColors = monochromeTerminalSelections[themeId] ?? monacoColors;
       if (previousSelection) {
@@ -1500,6 +1518,7 @@ async function runSmoke(cdp, sessionId) {
       capabilities.crossOriginIsolated,
     'Chromium smoke requires the existing SharedArrayBuffer stdin transport.'
   );
+  trace('Extension capabilities verified.');
 
   let ready;
   try {
@@ -1516,6 +1535,7 @@ async function runSmoke(cdp, sessionId) {
     );
   }
   assert(ready.includes('Compiler ready'), `Compiler did not become ready. Last status: ${ready}`);
+  trace('Extension compiler ready.');
 
   const hasEditor = await evaluate(cdp, sessionId, `!!document.querySelector('.monaco-editor')`);
   assert(hasEditor, 'Monaco editor did not render');
@@ -1534,6 +1554,7 @@ async function runSmoke(cdp, sessionId) {
   await waitFor(async () => evaluate(cdp, sessionId,
     `document.querySelector('#tab-bar .tab.active .tab-name')?.textContent === 'main.cpp'`),
   'extension source tab', 30_000);
+  trace('Extension workspace opened.');
 
   await replaceEditorText(cdp, sessionId, `#include <iostream>
 #include <string>
@@ -1569,6 +1590,7 @@ int main() {
       `${err.message}\nExtension status: ${status}\nExtension terminal:\n${terminalText}\nExtension body:\n${bodyText.slice(0, 4000)}\nConsole errors:\n${consoleErrors.join('\n') || '<none>'}`
     );
   }
+  trace('Extension stream compile passed.');
 
   await replaceEditorText(cdp, sessionId, `#include <iostream>
 #include <vector>
@@ -1587,6 +1609,7 @@ int main() {
   }, 'exception compile-and-run output', 120_000);
   await waitFor(async () => evaluate(cdp, sessionId,
     `document.getElementById('btn-stop-run')?.disabled`), 'exception run completion', 30_000);
+  trace('Extension exception compile passed.');
 
   const beforeLto = await evaluate(cdp, sessionId,
     `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
@@ -1625,6 +1648,7 @@ int main() {
       `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     return text.split('exception-smoke 42').length > outputCount;
   }, 'terminal LTO exception output', 120_000);
+  trace('Extension LTO compile passed.');
 
   assert(consoleErrors.length === 0, `Browser console errors were reported:\n${consoleErrors.join('\n')}`);
 
@@ -1670,14 +1694,24 @@ async function main() {
   });
 
   const cdp = new CDPPipe(proc);
+  const progress = (message) => console.log(message);
   try {
     await cdp.send('Target.setDiscoverTargets', { discover: true });
     const version = await cdp.send('Browser.getVersion');
-    if (process.env.BROWSER_SMOKE_ONLY !== 'extension') await runHostedSmoke(cdp);
     let extensionId;
+    let extensionDiscoveryError;
     try {
       extensionId = await discoverExtensionId(cdp, userDataDir, extensionDir);
+      progress('Discovered unpacked extension.');
     } catch (err) {
+      extensionDiscoveryError = err;
+      progress(`Extension discovery failed: ${err.message}`);
+    }
+    if (process.env.BROWSER_SMOKE_ONLY !== 'extension') {
+      await runHostedSmoke(cdp);
+      progress('Hosted browser smoke passed.');
+    }
+    if (extensionDiscoveryError) {
       if (target === 'chrome' && process.env.BROWSER_SMOKE_ONLY !== 'extension') {
         const hosted = await runHostedSmoke(cdp, { realRun: true });
         console.log(`${target} smoke test passed in hosted fallback mode.`);
@@ -1695,13 +1729,14 @@ async function main() {
         const prefs = describeExtensionPreferences(userDataDir);
         const targets = await describeTargets(cdp);
         throw new Error(
-          `${err.message}\nExtension preferences:\n${prefs}\nCDP targets:\n${targets}`
+          `${extensionDiscoveryError.message}\nExtension preferences:\n${prefs}\nCDP targets:\n${targets}`
         );
       }
     }
     let sessionId;
     try {
       sessionId = await openExtensionPage(cdp, extensionId);
+      progress('Opened unpacked extension page.');
       const capabilities = await runSmoke(cdp, sessionId);
 
       console.log(`${target} smoke test passed.`);
