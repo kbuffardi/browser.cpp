@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   collectBrowserCapabilities,
@@ -12,7 +13,7 @@ function chromiumLikeRoot(overrides = {}) {
   return {
     navigator: {
       userAgent:
-        'Mozilla/5.0 AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+        'Mozilla/5.0 AppleWebKit/537.36 Chrome/137.0.0.0 Safari/537.36',
     },
     chrome: {
       runtime: { getURL() {} },
@@ -74,12 +75,19 @@ test('e2e: warns when Chromium is below the minimum full-parity version', () => 
   const report = createBrowserCompatibilityReport(chromiumLikeRoot({
     navigator: {
       userAgent:
-        'Mozilla/5.0 AppleWebKit/537.36 Chrome/104.0.0.0 Safari/537.36',
+        'Mozilla/5.0 AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
     },
   }));
 
   assert.equal(report.ok, true);
   assert.deepEqual(report.warnings.map((item) => item.key), ['minimumChromiumVersion']);
+});
+
+test('e2e: Chromium capability minimum matches the extension manifest', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const capabilities = collectBrowserCapabilities(chromiumLikeRoot());
+  assert.equal(capabilities.minimumChromiumMajor, 137);
+  assert.equal(String(capabilities.minimumChromiumMajor), manifest.minimum_chrome_version);
 });
 
 test('e2e: supports browser namespace in addition to chrome namespace', () => {

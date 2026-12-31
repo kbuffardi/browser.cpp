@@ -201,7 +201,19 @@ function createReleaseArtifacts(options = {}) {
     ['firefox-webext', firefoxDistDir],
   ]);
 
+  const noticesPath = path.join(repoRoot, 'THIRD_PARTY_NOTICES');
+  if (!fs.existsSync(noticesPath) || !fs.statSync(noticesPath).isFile()) {
+    throw new Error('THIRD_PARTY_NOTICES is required before packaging a release.');
+  }
+
   fs.mkdirSync(releaseDir, { recursive: true });
+  const staleFirefoxArtifact = collectFiles(releaseDir).find((file) =>
+    /\.xpi$/i.test(file.relPath) ||
+    (file.relPath.includes('/') && /firefox/i.test(file.relPath) && /\.zip$/i.test(file.relPath))
+  );
+  if (staleFirefoxArtifact) {
+    throw new Error(`Firefox artifact must be removed before packaging: ${staleFirefoxArtifact.relPath}`);
+  }
   removeStaleFirefoxZipArtifacts(releaseDir);
   removeStaleChromiumZipArtifacts(releaseDir);
 
@@ -218,7 +230,12 @@ function createReleaseArtifacts(options = {}) {
     }
 
     if (!payloadCache.has(payloadGroup)) {
-      const files = collectFiles(sourceDir);
+      const files = collectFiles(sourceDir).filter(
+        (file) => file.relPath !== 'THIRD_PARTY_NOTICES' &&
+          (payloadGroup !== 'chromium-mv3' || file.relPath !== 'firefox-background.js')
+      );
+      files.push({ fullPath: noticesPath, relPath: 'THIRD_PARTY_NOTICES' });
+      files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
       const zipBuffer = buildZipBuffer(files, options.normalizedDate || NORMALIZED_ZIP_DATE);
       payloadCache.set(payloadGroup, {
         files,

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const distDir = path.join(repoRoot, 'dist');
+const distDir = process.env.BROWSER_SMOKE_DIST_DIR || path.join(repoRoot, 'dist');
 const target = process.argv[2] || 'chrome';
 const timeoutMs = Number(process.env.BROWSER_SMOKE_TIMEOUT_MS || 180_000);
 
@@ -310,10 +310,12 @@ async function replaceEditorText(cdp, sessionId, source) {
   );
 
   await cdp.send('Input.dispatchKeyEvent', {
-    type: 'keyDown', key: 'a', code: 'KeyA', modifiers: selectAllModifier,
+    type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65, modifiers: selectAllModifier,
   }, sessionId);
   await cdp.send('Input.dispatchKeyEvent', {
-    type: 'keyUp', key: 'a', code: 'KeyA', modifiers: selectAllModifier,
+    type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65, modifiers: selectAllModifier,
   }, sessionId);
   await cdp.send('Input.insertText', { text: source }, sessionId);
 }
@@ -581,7 +583,7 @@ async function describeTargets(cdp) {
   }
 }
 
-function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} } = {}) {
+function createChromeStorageStubSource({ fakeWorker = true, stubChrome = true, workspaceFiles = {} } = {}) {
   const workspaceJson = JSON.stringify(workspaceFiles);
   return `(() => {
     const storageData = new Map();
@@ -665,15 +667,17 @@ function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} 
         storageData.clear();
       },
     };
-    globalThis.chrome = globalThis.chrome || {};
-    globalThis.chrome.runtime = globalThis.chrome.runtime || {};
-    globalThis.chrome.runtime.lastError = null;
-    globalThis.chrome.runtime.getURL = (p) => new URL(p, location.href).href;
-    globalThis.chrome.storage = globalThis.chrome.storage || {};
-    globalThis.chrome.storage.local = storageArea;
-    globalThis.chrome.tabs = globalThis.chrome.tabs || {};
-    globalThis.chrome.windows = globalThis.chrome.windows || {};
-    globalThis.chrome.action = globalThis.chrome.action || {};
+    if (${stubChrome ? 'true' : 'false'}) {
+      globalThis.chrome = globalThis.chrome || {};
+      globalThis.chrome.runtime = globalThis.chrome.runtime || {};
+      globalThis.chrome.runtime.lastError = null;
+      globalThis.chrome.runtime.getURL = (p) => new URL(p, location.href).href;
+      globalThis.chrome.storage = globalThis.chrome.storage || {};
+      globalThis.chrome.storage.local = storageArea;
+      globalThis.chrome.tabs = globalThis.chrome.tabs || {};
+      globalThis.chrome.windows = globalThis.chrome.windows || {};
+      globalThis.chrome.action = globalThis.chrome.action || {};
+    }
 
     function createFileHandle(path) {
       const normalized = normalizePath(path);
@@ -1254,7 +1258,8 @@ int main() {
       return text.includes('Compiler ready') ? text : null;
     }, 'hosted compiler readiness', 120_000);
   } catch (err) {
-    const terminalText = await evaluate(cdp, sessionId, `document.getElementById('terminal-container')?.textContent || ''`);
+    const terminalText = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     const bodyText = await evaluate(cdp, sessionId, `document.body.textContent || ''`);
     throw new Error(
       `${err.message}\nHosted console:\n${consoleErrors.join('\n') || '<none>'}\nHosted terminal:\n${terminalText}\nHosted body:\n${bodyText.slice(0, 4000)}`
@@ -1492,7 +1497,8 @@ async function runSmoke(cdp, sessionId) {
     }, 'compiler readiness', 120_000);
   } catch (err) {
     const status = await evaluate(cdp, sessionId, `document.getElementById('status-compiler')?.textContent || ''`);
-    const terminalText = await evaluate(cdp, sessionId, `document.getElementById('terminal-container')?.textContent || ''`);
+    const terminalText = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     throw new Error(
       `${err.message}\nExtension status: ${status}\nExtension terminal:\n${terminalText}\nConsole errors:\n${consoleErrors.join('\n') || '<none>'}`
     );
@@ -1501,6 +1507,21 @@ async function runSmoke(cdp, sessionId) {
 
   const hasEditor = await evaluate(cdp, sessionId, `!!document.querySelector('.monaco-editor')`);
   assert(hasEditor, 'Monaco editor did not render');
+
+  await evaluate(cdp, sessionId, createChromeStorageStubSource({
+    fakeWorker: false,
+    stubChrome: false,
+    workspaceFiles: { 'main.cpp': 'int main() {}' },
+  }));
+  await evaluate(cdp, sessionId, `document.getElementById('btn-open').click()`);
+  await waitFor(async () => {
+    return evaluate(cdp, sessionId,
+      `!!document.querySelector('#file-tree [data-path="main.cpp"]:not([aria-disabled="true"])')`);
+  }, 'extension workspace open', 30_000);
+  await evaluate(cdp, sessionId, `document.querySelector('#file-tree [data-path="main.cpp"]').click()`);
+  await waitFor(async () => evaluate(cdp, sessionId,
+    `document.querySelector('#tab-bar .tab.active .tab-name')?.textContent === 'main.cpp'`),
+  'extension source tab', 30_000);
 
   await replaceEditorText(cdp, sessionId, `#include <iostream>
 #include <string>
@@ -1517,22 +1538,81 @@ int main() {
   await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
 
   try {
-    await waitFor(async () => {
+    const text = await waitFor(async () => {
       const text = await evaluate(
         cdp,
         sessionId,
         `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`
       );
-      return text.includes('Compilation successful.') && text.includes('5 stream') ? text : null;
+      return text.includes('Compilation failed.') ||
+        (text.includes('Compilation successful.') && text.includes('5 stream')) ? text : null;
     }, 'stream insertion compile-and-run output', 120_000);
+    assert(!text.includes('Compilation failed.'), `Stream fixture failed:\n${text}`);
   } catch (err) {
     const status = await evaluate(cdp, sessionId, `document.getElementById('status-compiler')?.textContent || ''`);
-    const terminalText = await evaluate(cdp, sessionId, `document.getElementById('terminal-container')?.textContent || ''`);
+    const terminalText = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     const bodyText = await evaluate(cdp, sessionId, `document.body.textContent || ''`);
     throw new Error(
       `${err.message}\nExtension status: ${status}\nExtension terminal:\n${terminalText}\nExtension body:\n${bodyText.slice(0, 4000)}\nConsole errors:\n${consoleErrors.join('\n') || '<none>'}`
     );
   }
+
+  await replaceEditorText(cdp, sessionId, `#include <iostream>
+#include <vector>
+int main() {
+  try { throw 42; }
+  catch (int value) { std::cout << "exception-smoke " << value << '\\n'; }
+  try { std::vector<int>().at(0); }
+  catch (const std::out_of_range&) { std::cout << "range-smoke\\n"; }
+}
+`);
+  await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
+  await waitFor(async () => {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    return text.includes('exception-smoke 42') && text.includes('range-smoke') ? text : null;
+  }, 'exception compile-and-run output', 120_000);
+  await waitFor(async () => evaluate(cdp, sessionId,
+    `document.getElementById('btn-stop-run')?.disabled`), 'exception run completion', 30_000);
+
+  const beforeLto = await evaluate(cdp, sessionId,
+    `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+  const successCount = beforeLto.split('Compilation successful.').length;
+  const outputCount = beforeLto.split('exception-smoke 42').length;
+  const sendCommand = async (command) => {
+    await evaluate(cdp, sessionId, `document.querySelector('#terminal-container .xterm-helper-textarea')?.focus()`);
+    for (const character of command) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: character }, sessionId);
+    }
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+    }, sessionId);
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+    }, sessionId);
+  };
+  await sendCommand('g++ -flto main.cpp -o exception-lto.wasm');
+  try {
+    await waitFor(async () => {
+      const text = await evaluate(cdp, sessionId,
+        `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+      return text.split('Compilation successful.').length > successCount || text.includes('Compilation failed.');
+    }, 'terminal LTO compile', Math.min(timeoutMs, 120_000));
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    assert(!text.includes('Compilation failed.'), `Terminal LTO compile failed:\n${text}`);
+  } catch (error) {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    throw new Error(`${error.message}\nTerminal:\n${text}`);
+  }
+  await sendCommand('./exception-lto.wasm');
+  await waitFor(async () => {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    return text.split('exception-smoke 42').length > outputCount;
+  }, 'terminal LTO exception output', 120_000);
 
   assert(consoleErrors.length === 0, `Browser console errors were reported:\n${consoleErrors.join('\n')}`);
 
@@ -1581,12 +1661,12 @@ async function main() {
   try {
     await cdp.send('Target.setDiscoverTargets', { discover: true });
     const version = await cdp.send('Browser.getVersion');
-    await runHostedSmoke(cdp);
+    if (process.env.BROWSER_SMOKE_ONLY !== 'extension') await runHostedSmoke(cdp);
     let extensionId;
     try {
       extensionId = await discoverExtensionId(cdp, userDataDir, extensionDir);
     } catch (err) {
-      if (target === 'chrome') {
+      if (target === 'chrome' && process.env.BROWSER_SMOKE_ONLY !== 'extension') {
         const hosted = await runHostedSmoke(cdp, { realRun: true });
         console.log(`${target} smoke test passed in hosted fallback mode.`);
         console.log(`Browser: ${version.product}`);
@@ -1618,7 +1698,7 @@ async function main() {
       console.log(`User agent: ${capabilities.userAgent}`);
       console.log(`Extension ID: ${extensionId}`);
     } catch (err) {
-      if (target !== 'chrome') throw err;
+      if (target !== 'chrome' || process.env.BROWSER_SMOKE_ONLY === 'extension') throw err;
       const hosted = await runHostedSmoke(cdp, { realRun: true });
       console.log(`${target} smoke test passed in hosted fallback mode.`);
       console.log(`Browser: ${version.product}`);

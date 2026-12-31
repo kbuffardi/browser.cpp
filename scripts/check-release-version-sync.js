@@ -18,7 +18,6 @@ function validateReleaseVersionSync(options = {}) {
   const packageLockPath = path.join(repoRoot, 'package-lock.json');
   const sourceManifestPath = path.join(repoRoot, 'manifest.json');
   const distManifestPath = path.join(repoRoot, 'dist', 'manifest.json');
-  const firefoxDistManifestPath = path.join(repoRoot, 'dist-firefox', 'manifest.json');
 
   const pkg = readJson(packagePath);
   const packageLock = readJson(packageLockPath);
@@ -57,16 +56,6 @@ function validateReleaseVersionSync(options = {}) {
     }
   }
 
-  let firefoxDistManifest = null;
-  if (fs.existsSync(firefoxDistManifestPath)) {
-    firefoxDistManifest = readJson(firefoxDistManifestPath);
-    if (firefoxDistManifest.version !== version) {
-      errors.push(
-        `dist-firefox/manifest.json version (${firefoxDistManifest.version}) does not match manifest.json version (${version}).`
-      );
-    }
-  }
-
   const releaseTag =
     options.releaseTag ||
     process.env.RELEASE_TAG ||
@@ -93,7 +82,7 @@ function validateReleaseVersionSync(options = {}) {
     packageLockVersion: packageLock.version,
     packageLockRootVersion: rootPackageVersion ?? null,
     distManifestVersion: distManifest ? distManifest.version : null,
-    firefoxDistManifestVersion: firefoxDistManifest ? firefoxDistManifest.version : null,
+    firefoxDistManifestVersion: null,
   };
 }
 

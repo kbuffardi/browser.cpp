@@ -1,126 +1,116 @@
 # Release Playbook
 
-## Source of Truth
+## Status and source of truth
 
-- `manifest.json` is the canonical release version source.
-- `package.json.version` must be updated from `manifest.json.version` before release validation passes.
+`manifest.json` is the canonical version; `package.json` and both lockfile
+version fields must match. The 0.7.0 toolchain and exception support are still
+being integrated. Do not tag, publish, or claim browser support until every
+gate below passes.
 
-## Automated PR Flow
+Known blockers include an evidenced Chromium minimum, real offline extension
+exception tests, artifact mirror/provenance and license review including
+`THIRD_PARTY_NOTICES`, and the manual browser evidence described below.
+Uncaught throws and `noexcept` termination currently produce only
+`Runtime error: unreachable`; they still need a useful termination diagnostic.
+Headless Chrome 137.0.7151.119 and Edge 159.0.4402.72 passed real-extension
+toolbar stream and exception smoke tests and terminal `-flto` exception tests
+using an in-memory workspace fixture. These checks do not establish offline,
+real-folder, or full-suite acceptance.
 
-- Same-repo pull requests that change `manifest.json.version` trigger the release-candidate workflow.
-- Forked pull requests are skipped.
-- The workflow:
-  - detects the version bump
-  - runs version sync validation
-  - cleans the release workspace
-  - fetches the Clang WASM toolchain
-  - runs lint, build, and E2E checks
-  - packages one shared Chromium-family release ZIP and target metadata
-  - uploads the artifacts for review
+Node 22.24 passed host/compiler/exception/debug regression cases and the
+48-case exception matrix against the reproducible sysroot. Chrome 136 failed
+to compile the exception fixture,
+while Chrome 137 passed plain and LTO prototype checks. The Chrome 137
+extension smoke above is additional evidence, not packaged offline validation.
+`.nvmrc` remains on Node 22.
 
-## Manual Release Flow
+## Automated gates
 
-- Review the uploaded artifacts and confirm the version bump is intentional.
-- Use the existing tag/manual release workflow for final publication.
-- Publish browser store listings and verify installed updates as required by the target browser.
-- Firefox support and deployment are deprecated; it is not included in release artifacts or release gates.
+The general CI workflow runs on pull requests and by manual dispatch. The
+same-repository version-bump PR workflow and the manually dispatched release
+workflow also run:
 
-### Firefox deprecation notice
+1. Install dependencies, fetch pinned artifacts, check version sync, lint and build.
+2. Run `npm run test:e2e`.
+3. Run `npm run test:e2e:compiler`, including real toolchain exception tests in
+   `scripts/e2e-exceptions.test.mjs` and compiler host tests in
+   `scripts/e2e-compiler-host.test.mjs`, plus the 48-cell standard,
+   optimization, LTO, debug and translation-unit matrix in
+   `scripts/e2e-exceptions-matrix.test.mjs`.
+4. Install Chrome for Testing and Microsoft Edge, then run each extension smoke
+   test. The gate rejects Chrome's hosted fallback and requires a real
+   extension ID. A missing browser or failed check is a failure, not a skip.
 
-**Status:** Deprecated as of 2026-09-05
+The candidate and release workflows also package one Chromium-family ZIP with
+the required third-party notices, subject to the release block below.
 
-**Replacement:** Chrome, Edge, Brave, or Chromium builds
+The current browser smoke checks real-extension loading, toolbar exceptions,
+and terminal LTO with an in-memory workspace; it does **not** establish
+offline or complete release acceptance. Add and pass those tests, improve
+termination diagnostics, mirror the artifacts,
+and verify the notices before replacing the explicit candidate and release
+workflow blocks. A passing Node test is not a browser pass.
+The version-bump PR workflow uploads a release candidate only after its gates
+pass; forked PRs do not run that workflow.
 
-**Removal date:** Advisory; Firefox runtime/build code remains temporarily while
-existing users migrate and ownership is assessed.
+For a local check on a clean checkout:
 
-Firefox is no longer a supported deployment target. Do not configure AMO
-credentials for the normal release workflow, publish a Firefox package, or
-expect a signed XPI in GitHub Releases. The existing Firefox build and signing
-commands are transition tooling only and are not automated release steps.
+```bash
+npm ci
+npm run fetch-clang
+npm run version:check
+npm run lint
+npm run build
+npm run release:check-version
+npm run test:e2e
+npm run test:e2e:compiler
+npm run test:browser:chrome:extension
+npm run test:browser:edge:extension
+npm run package:release
+```
 
-If a maintainer needs a final compatibility check during migration, run
-`npm run test:browser:firefox` manually. It is not a CI or release gate.
+For Chrome, check the smoke output includes a real `Extension ID:` rather than
+`<hosted-fallback>`. `release:clean` deletes generated directories; do not run
+it on a workspace containing files you need.
 
-The future removal follow-up must verify active Firefox usage and ownership,
-provide migration guidance, then remove the Firefox runtime/build paths, tests,
-signing tools, and documentation together.
+## Manual pre-tag browser evidence
 
-### General CI
+Before creating a tag or dispatching a release, a maintainer must test the
+**packaged ZIP**, not merely the development build, in both Brave and standalone
+Chromium. Record the exact commit SHA, ZIP SHA256, browser versions, operating
+system, test date, results, and links or paths to detailed logs/screenshots.
+Test with networking blocked after installation. At minimum:
 
-The general CI workflow is manual-only (`workflow_dispatch`) during this
-transition. It does not run automatically on pull requests and does not run the
-deprecated Firefox smoke test. Run it manually when validating a branch.
+- Load the unpacked contents of the ZIP and open the real extension page.
+- Compile and run cross-file and standard-library exceptions, with and without
+  `-flto`; check stdout, diagnostics, and exit status, including uncaught errors.
+- Exercise stdin/EOF, workspace file reads and writes, session restore, and
+  Memory Debug Mode, including a caught-exception leak check.
+- Complete the workspace checklist in the README and record any limitations.
 
-### Deprecated Firefox signing credentials
+Repeat or expand the approved C++14/17/20, optimization, LTO, Memory Debug, and
+single/multi-file matrix as required by issue #76. Record failures honestly;
+any missing case or failure blocks release. Measure artifact size and timings
+without treating unagreed thresholds as gates.
 
-No AMO credentials are required by the normal release workflow. If the
-transition tooling is used manually, keep any credentials outside the repository
-and never expose them in pull-request workflows, source, artifacts, or logs.
+The release workflow is **manual only**, not triggered by pushes. Its dispatch
+requires the tested commit SHA, lowercase ZIP SHA256, and separate Brave and
+Chromium evidence descriptions with versions, date, results, and evidence
+locations. The commit must match the dispatched revision, and the newly built
+ZIP must match the supplied hash. The workflow adds the supplied descriptions
+and verified identifiers to `browser-qa-evidence-v<version>.txt` and uploads
+it with the release assets. These inputs are attestations, not automated proof
+that manual tests happened; review the underlying evidence before dispatch.
+`force=true` replaces existing release assets only after the same gates.
 
-## Deprecated Firefox Verification Test Plan
+## Browser and deployment scope
 
-Use this only for migration or eventual removal work. It does not qualify
-Firefox for release.
+Chrome, Edge, Brave and Chromium are release targets subject to the gates above.
+The manifest's current Chrome minimum is not evidence that the new exception
+encoding works at that version; establish the minimum experimentally and keep
+the manifest, capability checks and documentation consistent before release.
 
-### Automated gates
-
-Run these commands from a clean checkout in order:
-
-1. `npm run release:clean`
-2. `npm run fetch-clang`
-3. `npm run lint`
-4. `npm run build`
-5. `npm run test:e2e`
-6. `npm run test:preflight-clang`
-7. `npm run version:check`
-8. `npm run release:check-version`
-9. `npm run package:release`
-
-Passing these gates proves that:
-
-- release packaging emits one Chromium-family ZIP and a release manifest that maps Chrome, Edge, Brave, and Chromium to it
-- manifest/package metadata stay version-synchronized
-
-### Manual Firefox runtime QA
-
-Automated Firefox smoke does **not** prove that the extension compiles and runs
-programs correctly inside Firefox. Before release, verify these behaviors in a
-real Firefox desktop build:
-
-1. Load the unpacked Firefox build and confirm the toolbar action opens the IDE.
-2. Confirm Monaco renders and the default sample appears without blocking
-   console/runtime errors.
-3. Compile and run the default sample program.
-4. Complete `docs/firefox-stdin-runtime-acceptance.md`: confirm Firefox 153+
-   JSPI live stdin works without
-   SharedArrayBuffer/COOP/COEP errors.
-5. Open a local source file with Firefox's fallback picker and save changes.
-6. Import a folder, compile a multi-file project, and confirm diagnostics appear
-   in the expected file.
-7. Write an output file with `std::ofstream` and confirm the documented Firefox
-   persistence behavior matches reality.
-8. Restart Firefox and verify session/workspace restore behavior matches the
-   documented limitations.
-9. Do not install or distribute a signed Firefox XPI; deployment is deprecated.
-
-### Release decision
-
-The deprecated Firefox migration check passes only when:
-
-- every applicable automated gate above succeeds
-- manual Firefox runtime QA succeeds
-- no migration-blocking Firefox regressions are found in startup, compile/run,
-  or file flows
-- remaining Firefox limitations are already documented and match observed
-  behavior
-
-Do **not** present this validation as evidence that Firefox is release-supported.
-
-## Validation
-
-- `npm run lint`
-- `npm run build`
-- `npm run test:e2e`
-- `npm run release:check-version`
-- `npm run package:release`
+Firefox is unsupported for 0.7.0. No Firefox package, AMO submission, or signed
+XPI is part of the release. Firefox source is retained for migration and a
+future removal follow-up. Store submission and post-publication installation
+checks remain human-owned.

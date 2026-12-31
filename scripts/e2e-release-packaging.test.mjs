@@ -26,6 +26,7 @@ const {
   detectManifestVersionChange,
 } = require('./detect-manifest-version-change.js');
 const { validateAmoCredentials } = require('./firefox-webext.js');
+const { buildTargetManifests } = require('./build-target-manifest.js');
 
 const releaseWorkflowPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -97,6 +98,7 @@ function makeRepoFixture() {
   fs.mkdirSync(path.join(repoRoot, 'dist-firefox', 'icons'), { recursive: true });
   fs.writeFileSync(path.join(repoRoot, 'dist', 'icons', 'icon16.png'), 'icon', 'utf8');
   fs.writeFileSync(path.join(repoRoot, 'dist-firefox', 'icons', 'icon16.png'), 'icon', 'utf8');
+  fs.writeFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'Third-party license notices\n', 'utf8');
   return repoRoot;
 }
 
@@ -146,7 +148,8 @@ test('e2e: deprecated Firefox is excluded from automated release workflows', () 
   assert.doesNotMatch(releaseWorkflow, /AMO_JWT_|sign:firefox|test:browser:firefox/);
   assert.doesNotMatch(releaseCandidateWorkflow, /test:browser:firefox/);
   assert.match(ciWorkflow, /on:\n {2}workflow_dispatch:/);
-  assert.doesNotMatch(ciWorkflow, /pull_request:|test:browser:firefox/);
+  assert.match(ciWorkflow, / {2}pull_request:/);
+  assert.doesNotMatch(ciWorkflow, /test:browser:firefox/);
 });
 
 test('e2e: release version sync fails on source manifest mismatch', () => {
@@ -248,6 +251,61 @@ test('e2e: release packaging removes stale Firefox ZIP artifacts', () => {
     fs.existsSync(path.join(repoRoot, 'release', 'browser-cpp-firefox-v0.3.0.zip')),
     false
   );
+});
+
+test('e2e: standard target build does not produce a Firefox directory', () => {
+  const repoRoot = makeRepoFixture();
+  fs.rmSync(path.join(repoRoot, 'dist-firefox'), { recursive: true });
+
+  buildTargetManifests({ repoRoot });
+
+  assert.equal(fs.existsSync(path.join(repoRoot, 'dist', 'manifest.json')), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'dist-firefox')), false);
+});
+
+test('e2e: stale Firefox build does not prevent Chromium packaging', () => {
+  const repoRoot = makeRepoFixture();
+  writeJson(path.join(repoRoot, 'dist-firefox', 'manifest.json'), { version: '0.1.0' });
+
+  assert.doesNotThrow(() => createReleaseArtifacts({ repoRoot }));
+});
+
+test('e2e: packaging refuses to leave a stale Firefox XPI for release upload', () => {
+  const repoRoot = makeRepoFixture();
+  const staleXpi = path.join(repoRoot, 'release', 'firefox-unlisted', 'old.xpi');
+  fs.mkdirSync(path.dirname(staleXpi), { recursive: true });
+  fs.writeFileSync(staleXpi, 'stale signed artifact');
+
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /Firefox.*\.xpi/i);
+  assert.equal(fs.existsSync(staleXpi), true);
+});
+
+test('e2e: packaging refuses a nested Firefox ZIP for release upload', () => {
+  const repoRoot = makeRepoFixture();
+  const staleZip = path.join(repoRoot, 'release', 'firefox-listed', 'old.zip');
+  fs.mkdirSync(path.dirname(staleZip), { recursive: true });
+  fs.writeFileSync(staleZip, 'stale Firefox package');
+
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /Firefox.*\.zip/i);
+  assert.equal(fs.existsSync(staleZip), true);
+});
+
+test('e2e: Chromium release payload excludes Firefox background bundle', () => {
+  const repoRoot = makeRepoFixture();
+  fs.writeFileSync(path.join(repoRoot, 'dist', 'firefox-background.js'), 'firefox');
+
+  const result = createReleaseArtifacts({ repoRoot });
+
+  assert.equal(result.payloads[0].files.some((file) => file.relPath === 'firefox-background.js'), false);
+});
+
+test('e2e: release includes the third-party notices and requires them', () => {
+  const repoRoot = makeRepoFixture();
+  const result = createReleaseArtifacts({ repoRoot });
+  assert.ok(result.payloads[0].files.some((file) => file.relPath === 'THIRD_PARTY_NOTICES'));
+
+  fs.unlinkSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'));
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /THIRD_PARTY_NOTICES/);
 });
 
 test('e2e: release packaging creates one Chromium-family artifact and target mappings', () => {

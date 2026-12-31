@@ -22,18 +22,17 @@ An in-browser **C++20 IDE** delivered as a Chrome / Chromium extension.
 npm install
 ```
 
-### 2 – Fetch the Clang WASM binary
+### 2 – Fetch the pinned WASM toolchain
 
-The compiler binary is **not** shipped in this repository (~43 MB).
-Download the pre-built [browsercc](https://github.com/BertalanD/browsercc) binary
-(LLVM 20, C++23-capable):
+The 0.7.0 toolchain transition is in progress. Fetch the pinned compiler,
+linker and sysroot, which are not stored in this repository:
 
 ```bash
 npm run fetch-clang
 ```
 
-> **Building your own binary** (custom LLVM version):
-> See [§ Building Clang WASM from source](#building-clang-wasm-from-source) below.
+The fetcher verifies pinned hashes; see `scripts/fetch-clang-wasm.js` for sources.
+This does not by itself establish release readiness or offline correctness.
 
 ### 3 – Build the extension
 
@@ -83,7 +82,7 @@ browser.cpp/
 │
 ├── scripts/
 │   ├── generate-icons.js          Generates PNG extension icons (prebuild)
-│   └── fetch-clang-wasm.js        Downloads clang.js + clang.wasm
+│   └── fetch-clang-wasm.js        Fetches pinned compiler, linker and sysroot
 │
 ├── dist/                          ← Chromium-family unpacked extension output
 │   ├── manifest.json
@@ -96,34 +95,17 @@ browser.cpp/
 │   ├── ts.worker.js                (emitted by monaco-editor-webpack-plugin)
 │   ├── icons/
 │   └── clang/
-│       ├── clang.js               (downloaded by npm run fetch-clang)
-│       └── clang.wasm             (downloaded by npm run fetch-clang)
-└── dist-firefox/                  ← Firefox unpacked extension output
-    └── manifest.json
+│       ├── clang.wasm
+│       ├── lld.wasm
+│       └── sysroot.tar
 ```
 
 ### Compile & run pipeline
 
-```
-Workspace sources (+ unsaved tab overlay)
-    │  postMessage {type:'compile', sourcePaths, files, std, flags, outputName,
-    │               memoryDebugMode}
-    ▼
-compiler.worker.js  ──importScripts──▶  dist/clang/clang.js
-    │   clang++ -###  → multi-TU compile plan (one -cc1 per source + wasm-ld)
-    │   compile each source in a fresh Clang, link all objects with LLD
-    │◀── Emscripten Module ──────────────────┘
-    │
-    │  output.wasm (WASI binary) read from virtual FS
-    │
-    │  WebAssembly.instantiate(output.wasm, { wasi_snapshot_preview1: … })
-    │
-    ▼
-WASI shim + optional UBSan handler imports (built into compiler.worker.js)
-    │  stdout/stderr streamed back via postMessage
-    ▼
-terminal.js  →  xterm.js display
-```
+The compiler worker and WASI-hosted toolchain integration are being updated for
+0.7.0. The output program runs via the WASI shim, with output sent to the
+terminal. The real worker, offline path, and exception matrix must pass the
+release gates before this transition is considered complete.
 
 ---
 
@@ -260,23 +242,13 @@ the active file. **Compile & Run** runs the actual built artifact (honouring a
 
 ## Browser compatibility and releases
 
-Full feature parity is supported for desktop Chrome, Edge, Brave, and Chromium
-when the browser is based on Chromium 105 or newer. Latest stable is recommended
-for release testing.
+The 0.7.0 release targets desktop Chrome, Edge, Brave, and Chromium. The
+manifest requires Chromium 137 or later: exception fixtures fail in Chrome 136
+and pass in Chrome 137. The complete extension still requires verification at
+that minimum before release.
 
-Firefox desktop support is deprecated. Existing Firefox users may still load the
-extension while migrating to a Chromium-family browser, but Firefox is not a
-supported release or deployment target:
-
-- compile/run, Monaco, and extension-runtime flows are supported
-- Firefox 153+ uses WebAssembly JSPI for live, line-buffered `std::cin`,
-  `std::getline`, and `scanf` input; Firefox runtimes without worker-side JSPI
-  cannot run stdin-reading programs
-- file open/save and folder import use fallback browser flows rather than
-  Chromium File System Access APIs
-- persistent folder write-back and directory-handle session restore may be
-  reduced compared with Chromium-family builds
-- Firefox deployment, AMO publication, and automated XPI signing are disabled
+Firefox is unsupported for 0.7.0. Existing Firefox source remains for migration
+and future removal work; no Firefox release artifact or signing is planned.
 
 Full parity requires:
 
@@ -285,7 +257,7 @@ Full parity requires:
   `showSaveFilePicker`)
 - Web Workers and WebAssembly
 - `SharedArrayBuffer` and `Atomics.waitAsync` for Chromium live interactive stdin
-- `WebAssembly.Suspending` and `WebAssembly.promising` for Firefox 153+ live stdin
+- Support for the selected WebAssembly exception encoding
 - Managed browser policies that allow local file read/write prompts
 
 ### Release-blocking checks
@@ -293,18 +265,17 @@ Full parity requires:
 Run the fast checks before browser-specific smoke tests:
 
 ```bash
-npm run release:clean
 npm run fetch-clang
 npm run lint
 npm run build
 npm run test:e2e
-npm run test:preflight-clang
+npm run test:e2e:compiler
 npm run version:check
 npm run release:check-version
 ```
 
 `test:preflight-clang` requires these files to exist under `dist/clang/`:
-`clang.js`, `clang.wasm`, `lld.js`, `lld.wasm`, and `sysroot.tar`. Run
+`clang.wasm`, `lld.wasm`, and `sysroot.tar`. Run
 `npm run fetch-clang` before browser smoke tests or release packaging.
 
 Run smoke tests for each Chromium-family target:
@@ -316,11 +287,10 @@ npm run test:browser:brave
 npm run test:browser:chromium
 ```
 
-Firefox smoke validation is manual-only during the deprecation period:
-
-```bash
-npm run test:browser:firefox
-```
+Chrome and Edge extension smoke tests are automated in the release workflows;
+Brave and Chromium require documented manual pre-tag evidence. The smoke runner
+can fall back to a hosted page in Chrome; a hosted fallback is **not** an
+extension pass. Release gates require a real extension ID.
 
 For release candidates triggered by a `manifest.json` version bump, GitHub Actions
 uploads the shared Chromium-family release artifact for same-repo pull requests only. The
@@ -404,13 +374,12 @@ The release manifest tracks the browser package matrix:
 - Chrome, Edge, Brave, and Chromium map to the same Chromium-family ZIP
 - Firefox remains in release metadata as a deprecated, non-publishable target
 
-Chrome, Edge, Brave, and Chromium still share the same MV3 payload. Firefox is
-still built from `dist-firefox/` for transition testing because its manifest and
-background model differ from Chromium, but no Firefox artifact is deployed.
+Chrome, Edge, Brave, and Chromium share the same MV3 payload. The standard
+build does not generate a Firefox distribution.
 
 Store submission notes should state:
 
-- Minimum browser version: Chromium 105+, latest stable recommended
+- Minimum browser version: establish and document an evidenced minimum before release
 - Local file prompts are required for folder read/write
 - Compiler assets are packaged with the extension
 - Programs execute inside the extension's WASI/WebAssembly sandbox
@@ -419,16 +388,17 @@ Store submission notes should state:
 ### Release workflow
 
 Use `.github/workflows/release.yml` to publish one GitHub Release per
-`manifest.json` version. On pushes to `main`, the workflow:
+`manifest.json` version. The manually dispatched workflow:
 
 1. Reads `manifest.json.version`
 2. Skips work if GitHub Release `v<version>` already exists
 3. Verifies manifest-driven version sync
 4. Cleans `dist/` and `release/`
 5. Fetches the Clang toolchain
-6. Runs lint, build, release validation, and E2E checks
+6. Runs lint, build, release validation, compiler tests, and Chrome/Edge extension smoke tests
 7. Produces one Chromium-family ZIP plus checksums and release metadata
-8. Creates or updates GitHub Release `v<version>` and uploads the maintained artifacts under `release/`
+8. Verifies the tested ZIP hash, attaches supplied Brave/Chromium evidence,
+   and creates or updates GitHub Release `v<version>`
 
 Use `workflow_dispatch` with `force=true` to rebuild and re-upload assets for an
 existing release. The workflow does **not** publish directly to browser stores.
@@ -497,9 +467,8 @@ manual/GitHub-distributed channel.
 
 Firefox deployment is suspended. Do not publish to AMO, configure AMO signing
 secrets for normal releases, or distribute a Firefox XPI. If migration or
-removal work requires a final compatibility check, run
-`npm run test:browser:firefox` manually and use `dist-firefox/`; this is not a
-release gate.
+removal work requires a compatibility check, use a separately prepared local
+Firefox build; it is not a release gate.
 
 ### Manual release QA checklist
 
@@ -512,42 +481,9 @@ Perform these checks in Chrome, Edge, Brave, and Chromium before publishing:
 5. Run a program that reads stdin.
 6. Write an output file with `std::ofstream`.
 7. Close and reopen the browser, then restore the previous workspace.
-
----
-
-## Building Clang WASM from source
-
-For a **custom LLVM version** or offline builds, compile Clang with Emscripten.
-The compiler worker accepts either output format:
-
-**ES6 module format** (recommended, Emscripten 3.0+):
-```bash
-# Prerequisites: Emscripten SDK (emsdk), CMake, Ninja
-git clone https://github.com/llvm/llvm-project
-cd llvm-project
-
-emcmake cmake -S llvm -B build-wasm -G Ninja \
-  -DLLVM_ENABLE_PROJECTS="clang" \
-  -DLLVM_TARGETS_TO_BUILD="WebAssembly" \
-  -DCMAKE_BUILD_TYPE=MinSizeRel \
-  -DLLVM_BUILD_TOOLS=OFF \
-  -DLLVM_INCLUDE_TESTS=OFF \
-  -DEMSCRIPTEN_EXTRA_LINK_FLAGS="-s MODULARIZE=1 -s EXPORT_ES6=1 -s EXPORTED_RUNTIME_METHODS=[FS,callMain]"
-
-cmake --build build-wasm --target clang -j$(nproc)
-```
-
-**Classic format** (legacy Emscripten):
-```bash
-emcmake cmake -S llvm -B build-wasm -G Ninja \
-  ...same flags... \
-  -DEMSCRIPTEN_EXTRA_LINK_FLAGS="-s MODULARIZE=1 -s EXPORT_NAME=createClangModule -s EXPORTED_RUNTIME_METHODS=[FS,callMain]"
-```
-
-Copy the resulting `clang.js` and `clang.wasm` into `dist/clang/`.
-
-> The binary will be large (~40–120 MB for clang.wasm).  You can also host it
-> on a CDN and update the `BASE_URL` in `scripts/fetch-clang-wasm.js`.
+8. With networking blocked, compile and run cross-file and standard-library
+   exception cases with and without `-flto`, and verify stdout, diagnostics,
+   exit status, stdin and workspace write-back.
 
 ---
 
@@ -562,18 +498,13 @@ Copy the resulting `clang.js` and `clang.wasm` into `dist/clang/`.
 - **Memory Debug Mode scope**: UBSan and hardened libc++ catch supported
   undefined behavior and standard-library precondition violations, but do not
   provide ASan-style heap, use-after-free, or comprehensive pointer checking.
-- **C++ exceptions**: `try`, `catch`, and `throw` are not supported. The bundled
-  WASI C++ runtime has no exception-unwinding support, so use return values,
-  error-state checks (such as `stream.fail()`), or other non-throwing error
-  handling instead.
+- **C++ exceptions**: 0.7.0 exception support is under integration and is not
+  release-validated. Do not rely on it until the release matrix passes.
 - **Execution time**: Long-running programs may trigger the browser's "unresponsive
   script" dialog.  The compiler runs in a dedicated Web Worker to avoid blocking
   the UI.
-- **Browser scope**: Full parity targets desktop Chrome, Edge, Brave, and
-  Chromium. Firefox 153+ supports live canonical (line-buffered) stdin through
-  JSPI; older or no-JSPI Firefox runtimes cannot provide terminal stdin. This is not a raw
-  POSIX PTY, and Firefox workspace-persistence limitations remain. Safari is
-  outside the current release target.
+- **Browser scope**: Chrome, Edge, Brave, and Chromium are targets subject to
+  release validation; Firefox and Safari are outside the 0.7.0 release target.
 - **Managed browsers**: Enterprise policies that block File System Access prompts
   prevent full local workspace read/write support.
 

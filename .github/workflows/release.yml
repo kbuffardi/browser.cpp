@@ -8,9 +8,22 @@ on:
         required: false
         default: false
         type: boolean
-  push:
-    branches:
-      - main
+      tested_commit:
+        description: Exact commit SHA tested manually in Brave and Chromium
+        required: true
+        type: string
+      tested_artifact_sha256:
+        description: SHA256 of the manually tested Chromium-family ZIP
+        required: true
+        type: string
+      brave_evidence:
+        description: Brave version, test date, results and evidence location
+        required: true
+        type: string
+      chromium_evidence:
+        description: Chromium version, test date, results and evidence location
+        required: true
+        type: string
 
 jobs:
   prepare-release:
@@ -32,6 +45,28 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+
+      - name: Verify manual evidence identifies this commit
+        env:
+          TESTED_COMMIT: ${{ inputs.tested_commit }}
+          TESTED_ARTIFACT_SHA256: ${{ inputs.tested_artifact_sha256 }}
+          BRAVE_EVIDENCE: ${{ inputs.brave_evidence }}
+          CHROMIUM_EVIDENCE: ${{ inputs.chromium_evidence }}
+        run: |
+          if [[ "$TESTED_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "::error::Manual evidence must identify the exact dispatched commit."
+            exit 1
+          fi
+          if [[ ! "$TESTED_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Provide the lowercase SHA256 of the tested ZIP."
+            exit 1
+          fi
+          for evidence in "$BRAVE_EVIDENCE" "$CHROMIUM_EVIDENCE"; do
+            if [[ ! "$evidence" =~ [^[:space:]] ]]; then
+              echo "::error::Both browser evidence descriptions are required."
+              exit 1
+            fi
+          done
 
       - name: Read manifest version
         id: version
@@ -105,8 +140,63 @@ jobs:
       - name: Run end-to-end tests
         run: npm run test:e2e
 
+      - name: Run compiler and exception tests
+        run: npm run test:e2e:compiler
+
+      - name: Install Chrome for Testing
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+
+      - name: Install Microsoft Edge
+        id: edge
+        uses: browser-actions/setup-edge@v1
+
+      - name: Test Chrome extension
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: |
+          set -o pipefail
+          npm run test:browser:chrome:extension | tee chrome-smoke.log
+          grep -Eq '^Extension ID: [a-p]{32}$' chrome-smoke.log
+
+      - name: Test Edge extension
+        env:
+          EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: |
+          set -o pipefail
+          npm run test:browser:edge:extension | tee edge-smoke.log
+          grep -Eq '^Extension ID: [a-p]{32}$' edge-smoke.log
+
+      - name: Block release pending exception readiness
+        run: |
+          echo "::error::Real-extension offline exception tests are not integrated yet."
+          echo "::error::Uncaught and noexcept termination diagnostics are incomplete."
+          echo "::error::Pinned toolchain artifacts have not been mirrored."
+          echo "::error::Third-party license notices require completion and verification."
+          exit 1
+
       - name: Package release artifacts
         run: npm run package:release
+
+      - name: Verify tested ZIP and attach manual evidence
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          TESTED_ARTIFACT_SHA256: ${{ inputs.tested_artifact_sha256 }}
+          BRAVE_EVIDENCE: ${{ inputs.brave_evidence }}
+          CHROMIUM_EVIDENCE: ${{ inputs.chromium_evidence }}
+        run: |
+          ARTIFACT="release/browser-cpp-chromium-family-v${VERSION}.zip"
+          ACTUAL_SHA256="$(sha256sum "$ARTIFACT" | cut -d ' ' -f 1)"
+          if [ "$ACTUAL_SHA256" != "$TESTED_ARTIFACT_SHA256" ]; then
+            echo "::error::Packaged ZIP does not match the manually tested ZIP."
+            exit 1
+          fi
+          {
+            printf 'Commit: %s\nArtifact: %s\nSHA256: %s\n\n' "$GITHUB_SHA" "$ARTIFACT" "$ACTUAL_SHA256"
+            printf 'Brave evidence: %s\n\nChromium evidence: %s\n' "$BRAVE_EVIDENCE" "$CHROMIUM_EVIDENCE"
+          } > "release/browser-qa-evidence-v${VERSION}.txt"
 
       - name: Publish GitHub release assets
         env:

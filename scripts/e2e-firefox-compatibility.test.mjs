@@ -51,9 +51,9 @@ test('e2e: Firefox compatibility report identifies live stdin as unsupported wit
   const report = createBrowserCompatibilityReport(firefoxLikeRoot());
   const message = formatBrowserCompatibilityMessage(report);
 
-  assert.equal(report.ok, true);
+  assert.equal(report.ok, false);
   assert.equal(report.capabilities.browserFamily, 'firefox');
-  assert.equal(report.capabilities.supportLevel, 'compatible');
+  assert.equal(report.capabilities.supportLevel, 'unsupported');
   assert.equal(report.capabilities.interactiveStdin, false);
   assert.equal(report.capabilities.stdinMode, 'unsupported');
   assert.deepEqual(report.missing, []);
@@ -61,7 +61,7 @@ test('e2e: Firefox compatibility report identifies live stdin as unsupported wit
   assert.ok(report.limitations.some((item) => item.key === 'firefoxWorkspacePersistence'));
   assert.equal(
     message,
-    'Firefox support is still experimental. Brave, Chrome, Chromium, or Edge browsers are recommended.'
+    'Firefox is not supported. Use Brave, Chrome, Chromium, or Edge.'
   );
 });
 
@@ -93,7 +93,7 @@ test('e2e: target manifest generation creates a Firefox manifest without Chromiu
   fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(repoRoot, 'dist', 'bundle.js'), 'console.log("bundle");\n', 'utf8');
 
-  const result = buildTargetManifests({ repoRoot });
+  const result = buildTargetManifests({ repoRoot, includeFirefox: true });
   const firefoxManifest = JSON.parse(
     fs.readFileSync(path.join(result.firefoxDistDir, 'manifest.json'), 'utf8')
   );

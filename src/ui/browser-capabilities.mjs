@@ -2,11 +2,11 @@
 
 import { getExtensionAPI } from '../extension-api.mjs';
 
-const MINIMUM_CHROMIUM_MAJOR = 105;
+const MINIMUM_CHROMIUM_MAJOR = 137;
 const MINIMUM_FIREFOX_MAJOR = 140;
 export const FIREFOX_JSPI_STDIN_MINIMUM_MAJOR = 153;
 const FIREFOX_EXPERIMENTAL_WARNING =
-  'Firefox support is still experimental. Brave, Chrome, Chromium, or Edge browsers are recommended.';
+  'Firefox is not supported. Use Brave, Chrome, Chromium, or Edge.';
 
 const BASE_REQUIRED_CAPABILITIES = [
   { key: 'extensionRuntime', label: 'Extension runtime API' },
@@ -53,7 +53,7 @@ function getBrowserProfile(userAgent = '') {
       family: 'firefox',
       versionMajor: firefoxMajor,
       minimumVersionMajor: MINIMUM_FIREFOX_MAJOR,
-      supportLevel: 'compatible',
+      supportLevel: 'unsupported',
     };
   }
 
@@ -170,7 +170,7 @@ export function createBrowserCompatibilityReport(root = globalThis, workerCapabi
   ) {
     warnings.push({
       key: 'minimumChromiumVersion',
-      label: `Chromium ${capabilities.minimumChromiumMajor}+ is required for full File System Access support`,
+      label: `Chromium ${capabilities.minimumChromiumMajor}+ is required for C++ exception support`,
     });
   }
   if (
@@ -180,7 +180,7 @@ export function createBrowserCompatibilityReport(root = globalThis, workerCapabi
   ) {
     warnings.push({
       key: 'minimumFirefoxVersion',
-      label: `Firefox ${capabilities.minimumFirefoxMajor}+ is recommended for the supported browser.cpp Firefox release path`,
+      label: `The legacy Firefox build required Firefox ${capabilities.minimumFirefoxMajor}+`,
     });
   }
   if (
@@ -216,7 +216,7 @@ export function createBrowserCompatibilityReport(root = globalThis, workerCapabi
   }
 
   return {
-    ok: missing.length === 0,
+    ok: missing.length === 0 && capabilities.supportLevel !== 'unsupported',
     capabilities,
     missing,
     warnings,

@@ -1,239 +1,173 @@
-/**
- * scripts/fetch-clang-wasm.js
- *
- * Downloads the pre-built Emscripten-compiled Clang WASM binary
- * (clang.js + clang.wasm) and places both files in dist/clang/.
- *
- * Usage:
- *   npm run fetch-clang
- *
- * The binary is large (~43 MB for clang.wasm).  It is NOT bundled in the
- * repository; each developer fetches it once.  The extension's compiler
- * worker (dist/compiler.worker.js) loads these files at runtime.
- *
- * ── Default source ────────────────────────────────────────────────────────────
- * By default this script downloads from the "browsercc" NPM package
- * (github.com/BertalanD/browsercc), which ships a pre-built LLVM 20 Clang
- * compiled with Emscripten using -s MODULARIZE -s EXPORT_ES6.
- *
- * The compiler worker supports both classic (importScripts) and ES6 module
- * formats, so no extra configuration is needed.
- *
- * ── Using a custom binary ─────────────────────────────────────────────────────
- * Set BASE_URL below to point to your own host that serves clang.js and
- * clang.wasm.  Either build format is accepted by the worker:
- *   • ES6 module:  -s MODULARIZE -s EXPORT_ES6  (browsercc style)
- *   • Classic:     -s MODULARIZE=1 -s EXPORT_NAME=createClangModule
- *
- * ── Building from source ──────────────────────────────────────────────────────
- * See README § "Building Clang WASM from source".
- *
- * C++20 note:
- *   LLVM 14+ supports most of C++20; LLVM 20 (browsercc default) covers C++23.
- */
-
 'use strict';
 
-const fs    = require('fs');
-const path  = require('path');
+/*
+ * Issue #76 toolchain inputs. The noeh suffix refers to the WASI-hosted
+ * compiler, not to the generated program. SDK 33 supplies both EH and non-EH
+ * variants; the adapter must explicitly select the non-LTO EH libraries.
+ * The generated tar keeps all Preview 1 headers, non-LTO Preview 1 libraries,
+ * shared libc++ module sources, and Clang headers and Preview 1 builtins.
+ * Other WASI targets and all llvm-lto runtime libraries are excluded.
+ *
+ * No mirror has yet been published in kbuffardi/browser.cpp. Until then these
+ * immutable upstream release assets are fetched over HTTPS and SHA-256 checked.
+ * Hashes establish byte identity, not independent upstream authentication.
+ * cppstudio-io/wasm-clang-runtime and wasi-sdk declare Apache-2.0; SDK contents
+ * include other LLVM/WASI components whose notices still require release review.
+ * The macOS SDK is used only as a cross-platform source of Clang resource files;
+ * no host executable is used. System tar is required for input extraction.
+ */
+const fs = require('fs');
+const path = require('path');
 const https = require('https');
+const { pipeline } = require('stream/promises');
+const { execFileSync } = require('child_process');
+const { sha256File, validateArtifacts, writeTar } = require('./clang-artifact-utils');
 
-// ── Configuration ─────────────────────────────────────────────────────────────
-// Default: browsercc NPM package (LLVM 20, Emscripten ES6 module format).
-// Override with your own CDN/server URL if you host a custom binary.
-const BASE_URL = 'https://unpkg.com/browsercc@0.1.1/dist';
-
-// Each entry describes one file to fetch.
-//   name        – filename in dist/clang/
-//   isWasm      – validate WASM magic bytes after download
-//   globalName  – if set, patch this ES6 module to expose self.<globalName>
-//                 so it can be loaded via importScripts() in a classic worker
-const FILES = [
-  { name: 'clang.js',    isWasm: false, globalName: 'createClangModule' },
-  { name: 'clang.wasm',  isWasm: true,  globalName: null               },
-  { name: 'lld.js',      isWasm: false, globalName: 'createLLDModule'  },
-  { name: 'lld.wasm',    isWasm: true,  globalName: null               },
-  { name: 'sysroot.tar', isWasm: false, globalName: null               },
+const BASE_URL = 'https://github.com/cppstudio-io/wasm-clang-runtime/releases/download/v0.1.0';
+const SDK_URL = 'https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33';
+const INPUTS = [
+  { name: 'clang22-noeh', url: `${BASE_URL}/clang22-noeh`, sha256: 'e01346e33b31a3b3359a317450502bd4feb78cd6ca7fed08aca8601f9ff8834d' },
+  { name: 'lld22-noeh', url: `${BASE_URL}/lld22-noeh`, sha256: '63c397c582e193aacd96fbdeb04b1bd32f47ae505f6dc4a569ed08a80ddfeff7' },
+  { name: 'wasi-sysroot-33.0+m.tar.gz', url: `${SDK_URL}/wasi-sysroot-33.0%2Bm.tar.gz`, sha256: '063bc1b56582b9923e08ac9b89e58789618d851763f01530b3ff20b9e5df0ca3' },
+  { name: 'wasi-sdk-33.0-arm64-macos.tar.gz', url: `${SDK_URL}/wasi-sdk-33.0-arm64-macos.tar.gz`, sha256: '85c997a2665ead91673b5bb88b7d0df3fc8900df3bfa244f720d478187bbdc78' },
 ];
+const FILES = [
+  { name: 'clang.wasm', sha256: INPUTS[0].sha256 },
+  { name: 'lld.wasm', sha256: INPUTS[1].sha256 },
+  { name: 'sysroot.tar', sha256: '8d879e1d455aeefcab3ffa59a7f16da4401c2515949324618f4bcd94b9e3edc5' },
+];
+const FORBIDDEN = ['clang.js', 'lld.js'];
+const OUT_DIR = path.resolve(__dirname, '..', 'dist', 'clang');
+const SYSROOT = 'wasi-sysroot-33.0+m';
+const RESOURCE = 'wasi-sdk-33.0-arm64-macos/lib/clang/22';
 
-const OUT_DIR  = path.resolve(__dirname, '..', 'dist', 'clang');
+function writeSelectedSysroot(extracted, destination) {
+  const excludeLto = (member) => member.split('/').includes('llvm-lto');
+  const paths = [
+    `${SYSROOT}/include/wasm32-wasip1`,
+    `${SYSROOT}/lib/wasm32-wasip1`,
+    `${SYSROOT}/share/libc++`,
+    `${RESOURCE}/include`,
+    `${RESOURCE}/lib/wasm32-unknown-wasip1`,
+  ];
+  writeTar(paths.map((prefix) => ({ dir: path.join(extracted, prefix), prefix, exclude: excludeLto })), destination);
+}
 
-// ─────────────────────────────────────────────────────────────────────────────
-
-fs.mkdirSync(OUT_DIR, { recursive: true });
-
-function download(url, dest) {
+function download(url, destination, redirects = 0) {
   return new Promise((resolve, reject) => {
-    let received = 0;
-    let completed = false;
-
-    function done(err) {
-      if (completed) return;
-      completed = true;
-      if (err) {
-        fs.unlink(dest, (unlinkErr) => {
-          if (unlinkErr && unlinkErr.code !== 'ENOENT') {
-            console.warn(`Warning: failed to remove ${dest}: ${unlinkErr.message}`);
-          }
-          reject(err);
-        });
-      } else {
-        resolve();
+    if (new URL(url).protocol !== 'https:' || redirects > 8) {
+      reject(new Error('Invalid HTTPS download or too many redirects'));
+      return;
+    }
+    const request = https.get(url, (response) => {
+      if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
+        const location = response.headers.location;
+        response.resume();
+        if (!location) return reject(new Error('Download redirect has no location'));
+        try {
+          return resolve(download(new URL(location, url).href, destination, redirects + 1));
+        } catch (error) {
+          return reject(error);
+        }
       }
-    }
-
-    function get(urlStr) {
-      https.get(urlStr, (res) => {
-        if (res.statusCode === 301 || res.statusCode === 302) {
-          return get(res.headers.location);
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          done(new Error(`HTTP ${res.statusCode} for ${urlStr}`));
-          return;
-        }
-
-        const file = fs.createWriteStream(dest);
-        const total = parseInt(res.headers['content-length'] || '0', 10);
-        res.on('data', (chunk) => {
-          received += chunk.length;
-          if (total) {
-            const pct = ((received / total) * 100).toFixed(1);
-            process.stdout.write(`\r  ${path.basename(dest)}  ${pct}%   `);
-          }
-        });
-        res.on('error', (err) => done(err));
-        file.on('error', (err) => done(err));
-        res.pipe(file);
-        file.on('finish', () => {
-          file.close();
-          process.stdout.write('\n');
-          done();
-        });
-      }).on('error', (err) => done(err));
-    }
-
-    get(url);
+      if (response.statusCode !== 200) {
+        response.resume();
+        return reject(new Error(`Download returned HTTP ${response.statusCode}: ${url.split('?')[0]}`));
+      }
+      pipeline(response, fs.createWriteStream(destination, { flags: 'wx' })).then(resolve, reject);
+    });
+    request.setTimeout(120000, () => request.destroy(new Error('Download timed out')));
+    request.on('error', reject);
   });
 }
 
-function hasWasmMagic(dest) {
-  let fd = null;
+function buildSysroot(sysrootArchive, sdkArchive, work, destination) {
+  for (const [file, input] of [[sysrootArchive, INPUTS[2]], [sdkArchive, INPUTS[3]]]) {
+    if (sha256File(file) !== input.sha256) throw new Error(`SHA-256 mismatch: ${input.name}`);
+  }
+  const extracted = path.join(work, 'extracted');
+  fs.mkdirSync(extracted);
+  // Extraction is performed only after the complete upstream archives match
+  // their pinned digests. Both archives contain regular files/directories only
+  // in the selected trees; writeTar rejects links or special files.
+  execFileSync('tar', ['-xzf', sysrootArchive, '-C', extracted]);
+  execFileSync('tar', ['-xzf', sdkArchive, '-C', extracted, RESOURCE]);
+  writeSelectedSysroot(extracted, destination);
+}
+
+function assertSafeToReplace(outDir) {
+  let stat;
   try {
-    fd = fs.openSync(dest, 'r');
-    const header = Buffer.alloc(4);
-    const bytesRead = fs.readSync(fd, header, 0, 4, 0);
-    return (
-      bytesRead === 4 &&
-      header[0] === 0x00 &&
-      header[1] === 0x61 &&
-      header[2] === 0x73 &&
-      header[3] === 0x6d
-    );
-  } catch (_) {
-    return false;
-  } finally {
-    if (fd !== null) fs.closeSync(fd);
+    stat = fs.lstatSync(outDir);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (!stat.isDirectory()) throw new Error(`Not an artifact directory: ${outDir}`);
+  const known = new Set([...FILES.map((file) => file.name), ...FORBIDDEN]);
+  for (const name of fs.readdirSync(outDir)) {
+    if (!known.has(name) || !fs.lstatSync(path.join(outDir, name)).isFile()) {
+      throw new Error(`Refusing to replace unrelated or non-regular artifact: ${name}`);
+    }
   }
 }
 
-function hasNonEmptyFile(dest) {
+async function main({ outDir = OUT_DIR } = {}) {
+  const errors = validateArtifacts(outDir, FILES, FORBIDDEN, true);
+  if (!errors.length) {
+    console.log(`Pinned Clang artifacts already present in ${outDir}.`);
+    return;
+  }
+  assertSafeToReplace(outDir);
+  fs.mkdirSync(path.dirname(outDir), { recursive: true });
+  const work = path.join(path.dirname(outDir), `.clang-fetch-${process.pid}`);
+  const backup = path.join(path.dirname(outDir), `.clang-previous-${process.pid}`);
+  fs.mkdirSync(work);
+  let movedOld = false;
   try {
-    return fs.statSync(dest).size > 0;
-  } catch (_) {
-    return false;
-  }
-}
-
-function isValidExistingArtifact({ isWasm }, dest) {
-  if (!fs.existsSync(dest)) return false;
-  if (!hasNonEmptyFile(dest)) return false;
-  if (isWasm) return hasWasmMagic(dest);
-  return true;
-}
-
-/**
- * Patch a JS file built in ES6 module format (-s EXPORT_ES6) so it can be
- * loaded via importScripts() in a classic Web Worker.
- *
- * Emscripten's EXPORT_ES6 output uses two constructs that are illegal in a
- * classic worker:
- *
- *   • import.meta.url  – replaced with '' (the worker always supplies
- *                        locateFile(), so _scriptName is unused)
- *   • export default … – replaced with a self.<globalName> assignment
- *                        that compiler.worker.js reads after importScripts()
- *
- * Classic format builds (-s MODULARIZE=1 -s EXPORT_NAME=...) already set a
- * global and have no ES6 syntax, so this function is a no-op for them.
- */
-function patchJsFile(dest, globalName) {
-  let src = fs.readFileSync(dest, 'utf8');
-
-  // Only patch files that actually use ES6 module syntax.
-  if (!src.includes('import.meta') && !src.includes('export default')) return;
-
-  const before = src;
-
-  // Replace every import.meta.url reference with an empty string.
-  src = src.replaceAll('import.meta.url', "''");
-
-  // Convert the ES6 default export into a classic global assignment.
-  src = src.replace(
-    /^export default (\w+);?\s*$/m,
-    `if (typeof self !== "undefined") { self.${globalName} = $1; }`
-  );
-
-  if (src !== before) {
-    fs.writeFileSync(dest, src, 'utf8');
-    console.log(`  Patched ${path.basename(dest)} (self.${globalName}) for importScripts() compatibility.`);
-  }
-}
-
-async function main() {
-  console.log(`Downloading Clang WASM binaries to dist/clang/ …\n`);
-  for (const entry of FILES) {
-    const { name, isWasm, globalName } = entry;
-    const url  = `${BASE_URL}/${name}`;
-    const dest = path.join(OUT_DIR, name);
-
-    if (!isValidExistingArtifact(entry, dest)) {
-      if (fs.existsSync(dest)) {
-        console.log(`  ${name} present but invalid/corrupted, re-downloading.`);
-        fs.unlinkSync(dest);
+    const filesDir = path.join(work, 'payload');
+    fs.mkdirSync(filesDir);
+    for (const input of INPUTS) {
+      const target = path.join(work, input.name);
+      console.log(`Downloading ${input.url}`);
+      await download(input.url, target);
+      if (sha256File(target) !== input.sha256) throw new Error(`SHA-256 mismatch: ${input.name}`);
+    }
+    fs.renameSync(path.join(work, INPUTS[0].name), path.join(filesDir, 'clang.wasm'));
+    fs.renameSync(path.join(work, INPUTS[1].name), path.join(filesDir, 'lld.wasm'));
+    buildSysroot(path.join(work, INPUTS[2].name), path.join(work, INPUTS[3].name), work, path.join(filesDir, 'sysroot.tar'));
+    const failures = validateArtifacts(filesDir, FILES, FORBIDDEN, true);
+    if (failures.length) throw new Error(failures.join('; '));
+    if (fs.existsSync(backup)) throw new Error(`Backup path already exists: ${backup}`);
+    assertSafeToReplace(outDir);
+    if (fs.existsSync(outDir)) {
+      fs.renameSync(outDir, backup);
+      movedOld = true;
+    }
+    try {
+      fs.renameSync(filesDir, outDir);
+    } catch (error) {
+      if (movedOld) {
+        fs.renameSync(backup, outDir);
+        movedOld = false;
       }
-      console.log(`  ↓ ${url}`);
-      await download(url, dest);
-    } else {
-      console.log(`  ${name} already present, skipping download.`);
+      throw error;
     }
-
-    if (globalName) {
-      patchJsFile(dest, globalName);
-    } else if (isWasm && !hasWasmMagic(dest)) {
-      throw new Error(
-        `Downloaded ${name} is invalid at ${dest}. ` +
-        'Delete dist/clang/ and run npm run fetch-clang again.'
-      );
-    }
+    if (movedOld) fs.rmSync(backup, { recursive: true, force: true });
+    console.log(`Installed verified Clang artifacts in ${outDir}.`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
   }
-  console.log('\nDone. You can now run `npm run build` to bundle the extension.');
 }
 
 if (require.main === module) {
-  main().catch((err) => {
-    console.error('\nError:', err.message);
-    console.error(
-      '\nIf the URL is no longer valid, build your own Clang WASM binary.\n' +
-      'See README § "Building Clang WASM from source".'
-    );
-    process.exit(1);
+  main().catch((error) => {
+    console.error(`Clang artifact acquisition failed: ${error.message}`);
+    process.exitCode = 1;
   });
 }
 
 module.exports = {
-  BASE_URL,
-  FILES,
-  OUT_DIR,
-  main,
+  BASE_URL, INPUTS, FILES, FORBIDDEN, OUT_DIR, SYSROOT, RESOURCE,
+  assertSafeToReplace, buildSysroot, writeSelectedSysroot, main,
 };
