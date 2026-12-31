@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { getVisualTheme } from '../src/ui/themes.mjs';
 import { findMatchingExtensionId } from './browser-extension-discovery.mjs';
+import { CANARY_URL, HTTPS_CANARY_URL, startOfflineProxy } from './browser-offline-proxy.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = process.env.BROWSER_SMOKE_DIST_DIR || path.join(repoRoot, 'dist');
@@ -1643,6 +1644,27 @@ int main() {
   }, 'terminal LTO exception output', 120_000);
   trace('Extension LTO compile passed.');
 
+  for (const [label, source] of [
+    ['uncaught', 'int main(){throw 42;}'],
+    ['noexcept', 'void fail() noexcept {throw 42;} int main(){fail();}'],
+  ]) {
+    await waitFor(async () => evaluate(cdp, sessionId,
+      `document.getElementById('btn-stop-run')?.disabled`), `${label} setup`, 30_000);
+    const before = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    const count = before.split('C++ program terminated').length;
+    const exitCount = (before.match(/Process exited with code (?!0\.)-?\d+\./g) || []).length;
+    await replaceEditorText(cdp, sessionId, source);
+    await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
+    await waitFor(async () => {
+      const text = await evaluate(cdp, sessionId,
+        `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+      return text.split('C++ program terminated').length > count &&
+        (text.match(/Process exited with code (?!0\.)-?\d+\./g) || []).length > exitCount;
+    }, `${label} termination diagnostic`, 120_000);
+  }
+  trace('Extension termination diagnostics passed.');
+
   assert(consoleErrors.length === 0, `Browser console errors were reported:\n${consoleErrors.join('\n')}`);
 
   return capabilities;
@@ -1650,6 +1672,9 @@ int main() {
 
 async function main() {
   assert(fs.existsSync(path.join(distDir, 'manifest.json')), 'dist/manifest.json is missing. Run `npm run build` first.');
+  const offline = process.env.BROWSER_SMOKE_OFFLINE === '1';
+  assert(!offline || process.env.BROWSER_SMOKE_ONLY === 'extension',
+    'Offline smoke requires BROWSER_SMOKE_ONLY=extension.');
 
   const browserPath = findBrowserExecutable(target);
   const browserFamily = browserFamilyLabel(browserPath);
@@ -1657,6 +1682,7 @@ async function main() {
   const userDataDir = path.join(tempRoot, 'profile');
   const extensionDir = path.join(tempRoot, 'extension');
   fs.cpSync(distDir, extensionDir, { recursive: true });
+  const offlineProxy = offline ? await startOfflineProxy() : null;
   const args = [
     '--remote-debugging-pipe',
     `--user-data-dir=${userDataDir}`,
@@ -1675,6 +1701,15 @@ async function main() {
   if (process.env.BROWSER_SMOKE_HEADLESS === '1') {
     args.unshift('--headless=new');
   }
+  if (offlineProxy) {
+    args.unshift(
+      `--proxy-server=${offlineProxy.url}`,
+      '--proxy-bypass-list=<-loopback>',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+      '--disable-quic',
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
+    );
+  }
 
   const proc = spawn(browserPath, args, {
     stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
@@ -1691,6 +1726,20 @@ async function main() {
   try {
     await cdp.send('Target.setDiscoverTargets', { discover: true });
     const version = await cdp.send('Browser.getVersion');
+    if (offlineProxy) {
+      for (const [url, seen] of [
+        [CANARY_URL, offlineProxy.sawCanary],
+        [HTTPS_CANARY_URL, offlineProxy.sawHttpsCanary],
+      ]) {
+        const { targetId } = await cdp.send('Target.createTarget', { url });
+        try {
+          await waitFor(seen, `offline proxy canary ${url}`, 15_000);
+        } finally {
+          await cdp.send('Target.closeTarget', { targetId });
+        }
+      }
+      progress('Offline proxy blocked HTTP and HTTPS canaries.');
+    }
     let extensionId;
     let extensionDiscoveryError;
     try {
@@ -1764,6 +1813,7 @@ async function main() {
       proc.kill();
       await waitForExit(proc);
     }
+    if (offlineProxy) await offlineProxy.close();
     await removeDirectoryBestEffort(tempRoot);
   }
 }

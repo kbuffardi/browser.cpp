@@ -178,6 +178,13 @@ test('e2e: Ubuntu browser smoke gates retain sandboxing and require real extensi
       assert.doesNotMatch(step[1], /CHROME_DEVEL_SANDBOX/);
       assert.match(step[1], /Extension ID: \[a-p\]\{32\}/);
       assert.doesNotMatch(step[1], /--no-sandbox/);
+
+      const packaged = workflow.match(new RegExp(
+        `- name: Test packaged ${browser} extension behind deny proxy\\n([\\s\\S]*?)(?=\\n      - name:|$)`
+      ));
+      assert.ok(packaged, `${workflowPath} lacks the packaged ${browser} gate`);
+      assert.match(packaged[1], new RegExp(`npm run test:browser:${browser.toLowerCase()}:offline`));
+      assert.doesNotMatch(packaged[1], /continue-on-error|--no-sandbox/);
     }
   }
 });
@@ -327,6 +334,16 @@ test('e2e: Chromium release payload excludes Firefox background bundle', () => {
   const result = createReleaseArtifacts({ repoRoot });
 
   assert.equal(result.payloads[0].files.some((file) => file.relPath === 'firefox-background.js'), false);
+});
+
+test('e2e: release payload excludes Finder metadata', () => {
+  const repoRoot = makeRepoFixture();
+  fs.writeFileSync(path.join(repoRoot, 'dist', '.DS_Store'), 'metadata');
+  fs.writeFileSync(path.join(repoRoot, 'dist', 'icons', '.DS_Store'), 'metadata');
+
+  const result = createReleaseArtifacts({ repoRoot });
+
+  assert.equal(result.payloads[0].files.some((file) => path.posix.basename(file.relPath) === '.DS_Store'), false);
 });
 
 test('e2e: release includes the third-party notices and requires them', () => {

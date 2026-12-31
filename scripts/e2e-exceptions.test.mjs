@@ -56,10 +56,58 @@ test('real compiler accepts a normalized output path', async () => {
   assert.ok(result.outputBytes.length > 0);
 });
 
+test('real compiler preserves explicit no-entry linker builds', async () => {
+  const [clang, lld, archive] = await artifacts;
+  const result = await compileWithWasi({
+    clang, lld, archive,
+    sources: ['main.cpp'],
+    files: [{ path: 'main.cpp', content: 'extern "C" int value() { return 42; }' }],
+    flags: ['-Wl,--no-entry', '-Wl,--export=value'],
+  });
+  assert.equal(result.success, true, result.diagnostics);
+  const module = await WebAssembly.compile(result.outputBytes);
+  assert.equal(WebAssembly.Module.imports(module).some(({ name }) => name === 'fd_write'), false);
+  const runtime = createWasiRuntime({ stdin: { mode: 'none' } });
+  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: runtime.wasi });
+  assert.equal(instance.exports.value(), 42);
+});
+
+test('real compiler preserves custom startup builds without the WASI CRT', async () => {
+  const [clang, lld, archive] = await artifacts;
+  const result = await compileWithWasi({
+    clang, lld, archive,
+    sources: ['main.cpp'],
+    files: [{ path: 'main.cpp', content: 'extern "C" void _start() {}' }],
+    flags: ['-nostdlib'],
+  });
+  assert.equal(result.success, true, result.diagnostics);
+  const module = await WebAssembly.compile(result.outputBytes);
+  assert.deepEqual(WebAssembly.Module.imports(module), []);
+  const instance = await WebAssembly.instantiate(module, {});
+  instance.exports._start();
+});
+
+test('termination support does not overwrite workspace or output paths', async () => {
+  const [clang, lld, archive] = await artifacts;
+  const result = await compileWithWasi({
+    clang, lld, archive,
+    sources: ['main.cpp'],
+    files: [
+      { path: 'main.cpp', content: '#include ".browser-cpp-termination-0.cpp"\nint main(){return value() == 42 ? 0 : 1;}' },
+      { path: '.browser-cpp-termination-0.cpp', content: 'int value(){return 42;}' },
+    ],
+    outputName: '.browser-cpp-termination-1.cpp',
+  });
+  assert.equal(result.success, true, result.diagnostics);
+  assert.equal(result.outputPath, '.browser-cpp-termination-1.cpp');
+  assert.equal(await run(result.outputBytes), '');
+});
+
 test('worker compiles overlays, reports diagnostics, and preserves run protocol', async () => {
   const previousSelf = globalThis.self;
   const previousFetch = globalThis.fetch;
   const messages = [];
+  let failStdout = false;
   let resolveReady;
   let rejectReady;
   const ready = new Promise((resolve, reject) => {
@@ -69,6 +117,7 @@ test('worker compiles overlays, reports diagnostics, and preserves run protocol'
   globalThis.self = {
     location: { href: 'https://worker.invalid/compiler.worker.js' },
     postMessage(message) {
+      if (failStdout && message.type === 'stdout') throw new Error('test stdout failure');
       messages.push(message);
       if (message.type === 'compiler-ready') resolveReady();
       if (message.type === 'compiler-error') rejectReady(new Error(message.message));
@@ -140,24 +189,30 @@ test('worker compiles overlays, reports diagnostics, and preserves run protocol'
     assert.match(debugRun.find((message) => message.type === 'stderr').data, /runtime error: out-of-bounds/);
     assert.equal(debugRun.find((message) => message.type === 'run-result').exitCode, 134);
 
-    for (const source of [
-      'int main(){throw 42;}',
-      'void fail() noexcept {throw 42;} int main(){fail();}',
-    ]) {
-      const build = await dispatch({
-        type: 'compile', sourcePaths: ['main.cpp'], files: [{ path: 'main.cpp', content: source }],
-      });
-      assert.equal(build.find((message) => message.type === 'compile-result').success, true);
-      const run = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
-      const stderr = run.filter((message) => message.type === 'stderr').map((message) => message.data).join('');
-      assert.notEqual(run.find((message) => message.type === 'run-result').exitCode, 0);
-      assert.match(stderr, /terminat|uncaught|runtime error/i);
-      assert.doesNotMatch(stderr, /\[object WebAssembly\.Exception\]/);
+    for (const flags of [[], ['-flto']]) {
+      for (const source of [
+        'int main(){throw 42;}',
+        'void fail() noexcept {throw 42;} int main(){fail();}',
+        'struct T { T(){throw 42;} }; T value; int main(){}',
+        'struct T { ~T() noexcept(false) {throw 42;} }; T value; int main(){}',
+      ]) {
+        const build = await dispatch({
+          type: 'compile', sourcePaths: ['main.cpp'], flags, files: [{ path: 'main.cpp', content: source }],
+        });
+        assert.equal(build.find((message) => message.type === 'compile-result').success, true);
+        const run = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
+        const stderr = run.filter((message) => message.type === 'stderr').map((message) => message.data).join('');
+        assert.notEqual(run.find((message) => message.type === 'run-result').exitCode, 0);
+        assert.match(stderr, /C\+\+.*terminat/i);
+        assert.doesNotMatch(stderr, /\[object WebAssembly\.Exception\]/);
+      }
     }
 
     for (const source of [
       '#include <cstdlib>\nint main(){try {std::_Exit(42);} catch(...) {return 10;}}',
       '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} void fail() noexcept {throw 1;} int main(){std::set_terminate(handler); fail();}',
+      '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} int main(){std::set_terminate(handler); throw 1;}',
+      '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} struct Init { Init(){std::set_terminate(handler);} }; __attribute__((init_priority(101))) Init init; int main(){throw 1;}',
     ]) {
       const build = await dispatch({
         type: 'compile', sourcePaths: ['main.cpp'], files: [{ path: 'main.cpp', content: source }],
@@ -166,6 +221,50 @@ test('worker compiles overlays, reports diagnostics, and preserves run protocol'
       const run = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
       assert.equal(run.find((message) => message.type === 'run-result').exitCode, 42);
     }
+
+    const outputBuild = await dispatch({
+      type: 'compile', sourcePaths: ['main.cpp'],
+      files: [{ path: 'main.cpp', content: '#include <cstdio>\nint main(){std::printf("before\\n"); std::fflush(stdout); FILE* f=std::fopen("out.txt","w"); std::fputs("saved",f); std::fflush(f); throw 1;}' }],
+    });
+    assert.equal(outputBuild.find((message) => message.type === 'compile-result').success, true);
+    const outputRun = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
+    assert.equal(outputRun.filter((message) => message.type === 'stdout').map((message) => message.data).join(''), 'before\n');
+    const outputResult = outputRun.find((message) => message.type === 'run-result');
+    assert.notEqual(outputResult.exitCode, 0);
+    assert.equal(new TextDecoder().decode(outputResult.vfsChanges.find((file) => file.path === 'out.txt').bytes), 'saved');
+
+    const trapBuild = await dispatch({
+      type: 'compile', sourcePaths: ['main.cpp'],
+      files: [{ path: 'main.cpp', content: 'int main(){__builtin_trap();}' }],
+    });
+    assert.equal(trapBuild.find((message) => message.type === 'compile-result').success, true);
+    const trapRun = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
+    const trapStderr = trapRun.filter((message) => message.type === 'stderr').map((message) => message.data).join('');
+    assert.match(trapStderr, /Runtime error:/);
+    assert.doesNotMatch(trapStderr, /C\+\+.*terminat/i);
+
+    const noExceptions = await dispatch({
+      type: 'compile', sourcePaths: ['main.cpp'], flags: ['-fno-exceptions'],
+      files: [{ path: 'main.cpp', content: 'int main(){return 0;}' }],
+    });
+    assert.equal(noExceptions.find((message) => message.type === 'compile-result').success, true);
+    const disabledThrow = await dispatch({
+      type: 'compile', sourcePaths: ['main.cpp'], flags: ['-fno-exceptions'],
+      files: [{ path: 'main.cpp', content: 'int main(){throw 1;}' }],
+    });
+    assert.equal(disabledThrow.find((message) => message.type === 'compile-result').success, false);
+
+    const foreignBuild = await dispatch({
+      type: 'compile', sourcePaths: ['main.cpp'],
+      files: [{ path: 'main.cpp', content: '#include <cstdio>\nint main(){std::printf("hello"); std::fflush(stdout);}' }],
+    });
+    assert.equal(foreignBuild.find((message) => message.type === 'compile-result').success, true);
+    failStdout = true;
+    const foreignRun = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
+    failStdout = false;
+    const foreignStderr = foreignRun.filter((message) => message.type === 'stderr').map((message) => message.data).join('');
+    assert.match(foreignStderr, /Unexpected error: Error: test stdout failure/);
+    assert.doesNotMatch(foreignStderr, /C\+\+.*terminat/i);
 
     // A module whose exported _start throws a WebAssembly tag with no payload.
     const throwingBinary = Uint8Array.from([

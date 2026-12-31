@@ -14,6 +14,8 @@
     "test:preflight-clang": "node scripts/preflight-clang-artifacts.js",
     "test:browser:chrome:extension": "node scripts/smoke-browser.mjs chrome",
     "test:browser:edge:extension": "node scripts/smoke-browser.mjs edge",
+    "test:browser:chrome:offline": "node scripts/smoke-packaged-offline.mjs chrome",
+    "test:browser:edge:offline": "node scripts/smoke-packaged-offline.mjs edge",
     "test:browser:chrome": "npm run test:e2e:compiler && npm run test:browser:chrome:extension",
     "test:browser:edge": "npm run test:preflight-clang && npm run test:browser:edge:extension",
     "test:browser:brave": "npm run test:preflight-clang && node scripts/smoke-browser.mjs brave",

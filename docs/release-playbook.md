@@ -10,8 +10,11 @@ gate below passes.
 Known blockers include an evidenced Chromium minimum, real offline extension
 exception tests, artifact mirror/provenance and license review including
 `THIRD_PARTY_NOTICES`, and the manual browser evidence described below.
-Uncaught throws and `noexcept` termination currently produce only
-`Runtime error: unreachable`; they still need a useful termination diagnostic.
+The standard WASI command startup emits `C++ program terminated` for uncaught
+throws and `noexcept` termination; custom/no-entry builds do not use that
+wrapper. User-installed terminate handlers are honored after the wrapper's
+early initializer, but exceptionally early initialization order remains a
+limitation to consider in release acceptance.
 Headless Chrome 137.0.7151.119 and Edge 159.0.4402.72 passed real-extension
 toolbar stream and exception smoke tests and terminal `-flto` exception tests
 using an in-memory workspace fixture. These checks do not establish offline,
@@ -40,14 +43,18 @@ workflow also run:
 4. Install Chrome for Testing and Microsoft Edge, then run each extension smoke
    test. The gate rejects Chrome's hosted fallback and requires a real
    extension ID. A missing browser or failed check is a failure, not a skip.
+5. Package and extract the Chromium-family ZIP, then run both extension smokes
+   with the deny proxy and HTTP/HTTPS canaries enabled.
 
 The candidate and release workflows also package one Chromium-family ZIP with
 the required third-party notices, subject to the release block below.
 
-The current browser smoke checks real-extension loading, toolbar exceptions,
-and terminal LTO with an in-memory workspace; it does **not** establish
-offline or complete release acceptance. Add and pass those tests, improve
-termination diagnostics, mirror the artifacts,
+The browser smoke checks real-extension loading, toolbar exceptions,
+terminal LTO and termination diagnostics with an in-memory workspace.
+The packaged Chrome and Edge smoke tests also deny network requests through
+a proxy and check HTTP and HTTPS canaries. These automated tests do **not**
+establish OS-level network disconnection or native-folder acceptance.
+Complete that manual offline acceptance, mirror the artifacts,
 and verify the notices before replacing the explicit candidate and release
 workflow blocks. A passing Node test is not a browser pass.
 The version-bump PR workflow uploads a release candidate only after its gates
@@ -66,6 +73,8 @@ npm run test:e2e
 npm run test:e2e:compiler
 npm run test:browser:chrome:extension
 npm run test:browser:edge:extension
+npm run test:browser:chrome:offline
+npm run test:browser:edge:offline
 npm run package:release
 ```
 

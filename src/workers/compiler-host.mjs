@@ -151,6 +151,39 @@ export async function runCompilerTool(module, fs, command, args, capture) {
 
 const SYSROOT = '/wasi-sysroot-33.0+m';
 const RESOURCE_DIR = '/wasi-sdk-33.0-arm64-macos/lib/clang/22';
+const TERMINATION_SUPPORT = `
+#include <exception>
+#include <cstdio>
+#include <cstdlib>
+
+static void browser_cpp_terminate() {
+  std::fputs("C++ program terminated\\n", stderr);
+  std::abort();
+}
+
+__attribute__((constructor(101)))
+static void browser_cpp_install_terminate_handler() {
+  std::set_terminate(browser_cpp_terminate);
+}
+
+extern "C" int __real___main_void();
+extern "C" int __wrap___main_void() {
+  try { return __real___main_void(); }
+  catch (...) { if (std::current_exception()) std::terminate(); throw; }
+}
+
+extern "C" void __real___wasm_call_ctors();
+extern "C" void __wrap___wasm_call_ctors() {
+  try { __real___wasm_call_ctors(); }
+  catch (...) { if (std::current_exception()) std::terminate(); throw; }
+}
+
+extern "C" void __real___wasm_call_dtors();
+extern "C" void __wrap___wasm_call_dtors() {
+  try { __real___wasm_call_dtors(); }
+  catch (...) { if (std::current_exception()) std::terminate(); throw; }
+}
+`;
 
 export async function compileWithWasi({ clang, lld, archive, sources, files, flags = [], outputName = null }) {
   const fs = extractCompilerArchive(archive);
@@ -160,13 +193,16 @@ export async function compileWithWasi({ clang, lld, archive, sources, files, fla
       fs.writeFile(file.path, typeof file.content === 'string' ? new TextEncoder().encode(file.content) : file.content);
     }
   }
-  const driverArgs = [
+  const toolchainArgs = [
     '--target=wasm32-wasip1', `--sysroot=${SYSROOT}`, `-resource-dir=${RESOURCE_DIR}`,
     '-fwasm-exceptions', '-mllvm', '-wasm-use-legacy-eh=false',
     '-nostdinc++',
     '-isystem', `${SYSROOT}/include/wasm32-wasip1/eh/c++/v1`,
     '-isystem', `${SYSROOT}/include/c++/v1`,
     `-L${SYSROOT}/lib/wasm32-wasip1/eh`,
+  ];
+  const driverArgs = [
+    ...toolchainArgs,
     ...flags, ...sources, '-lunwind',
     '-Wl,--mllvm=-exception-model=wasm',
     '-Wl,--mllvm=-wasm-enable-eh',
@@ -180,7 +216,7 @@ export async function compileWithWasi({ clang, lld, archive, sources, files, fla
   if (driverCode !== 0) return { success: false, diagnostics: output };
   const plan = parseCompilePlan(output);
   output = '';
-  for (const step of plan.compileSteps) {
+  const compileStep = async (step, existingPaths, writeOutput) => {
     const parent = step.objectPath.split('/').slice(0, -1).join('/');
     const dir = fs.mkdir(parent);
     const name = step.objectPath.split('/').pop();
@@ -189,12 +225,53 @@ export async function compileWithWasi({ clang, lld, archive, sources, files, fla
     // The dry-run driver leaves empty temporary objects behind. The standalone
     // cc1 invocation cannot overwrite those files in this WASI environment.
     // Never remove anything that existed before the driver ran.
-    if (!originalPaths.has(path) && entry instanceof File && entry.data.length === 0) {
+    if (!existingPaths.has(path) && entry instanceof File && entry.data.length === 0) {
       dir.contents.delete(name);
     }
-    if (await runCompilerTool(clang, fs, 'clang++', step.args, capture) !== 0) {
+    return runCompilerTool(clang, fs, 'clang++', step.args, writeOutput);
+  };
+  for (const step of plan.compileSteps) {
+    if (await compileStep(step, originalPaths, capture) !== 0) {
       return { success: false, diagnostics: output };
     }
+  }
+
+  const customEntry = plan.linkStep.args.some((arg) =>
+    arg === '--no-entry' || arg === '--entry' || arg === '-e' || arg.startsWith('--entry='));
+  const commandStartup = plan.linkStep.args.some((arg) => arg.endsWith('/crt1-command.o'));
+  if (!customEntry && commandStartup) {
+    // Compile separately so user flags and source files cannot alter the wrapper.
+    let helperIndex = 0;
+    let helperPath;
+    do {
+      helperPath = `.browser-cpp-termination-${helperIndex++}.cpp`;
+    } while (fs.root.contents.has(helperPath) ||
+      (outputName && filesystemComponents(outputName).join('/') === helperPath));
+    fs.writeFile(helperPath, new TextEncoder().encode(TERMINATION_SUPPORT));
+    const helperPaths = snapshotPaths(fs.root);
+    let helperOutput = '';
+    const captureHelper = (text) => { helperOutput += text; };
+    const helperArgs = [
+      ...toolchainArgs, '-std=c++14', '-O2', helperPath, '-lunwind',
+      '-Wl,--mllvm=-exception-model=wasm',
+      '-Wl,--mllvm=-wasm-enable-eh',
+      '-Wl,--mllvm=-wasm-use-legacy-eh=false',
+      '-###',
+    ];
+    if (await runCompilerTool(clang, fs, 'clang++', helperArgs, captureHelper) !== 0) {
+      return { success: false, diagnostics: `Termination support failed: ${helperOutput}` };
+    }
+    const helperPlan = parseCompilePlan(helperOutput);
+    helperOutput = '';
+    if (await compileStep(helperPlan.compileSteps[0], helperPaths, captureHelper) !== 0) {
+      return { success: false, diagnostics: `Termination support failed: ${helperOutput}` };
+    }
+    plan.linkStep.args.unshift(
+      '--wrap=__main_void',
+      '--wrap=__wasm_call_ctors',
+      '--wrap=__wasm_call_dtors',
+      helperPlan.compileSteps[0].objectPath
+    );
   }
   fs.mkdir(plan.linkStep.outputPath.split('/').slice(0, -1).join('/'));
   if (await runCompilerTool(lld, fs, 'wasm-ld', plan.linkStep.args, capture) !== 0) {

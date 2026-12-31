@@ -9,7 +9,7 @@
  * Other WASI targets and all llvm-lto runtime libraries are excluded.
  *
  * No mirror has yet been published in kbuffardi/browser.cpp. Until then these
- * immutable upstream release assets are fetched over HTTPS and SHA-256 checked.
+ * upstream release assets are fetched over HTTPS and SHA-256 checked.
  * Hashes establish byte identity, not independent upstream authentication.
  * cppstudio-io/wasm-clang-runtime and wasi-sdk declare Apache-2.0; SDK contents
  * include other LLVM/WASI components whose notices still require release review.

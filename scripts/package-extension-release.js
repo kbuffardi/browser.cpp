@@ -237,6 +237,7 @@ function createReleaseArtifacts(options = {}) {
       const files = collectFiles(sourceDir).filter(
         (file) => file.relPath !== 'THIRD_PARTY_NOTICES' &&
           file.relPath !== 'MONACO_THIRD_PARTY_NOTICES' &&
+          path.posix.basename(file.relPath) !== '.DS_Store' &&
           (payloadGroup !== 'chromium-mv3' || file.relPath !== 'firefox-background.js')
       );
       files.push({ fullPath: noticesPath, relPath: 'THIRD_PARTY_NOTICES' });

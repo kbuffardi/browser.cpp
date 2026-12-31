@@ -172,12 +172,23 @@ jobs:
           npm run test:browser:edge:extension | tee edge-smoke.log
           grep -Eq '^Extension ID: [a-p]{32}$' edge-smoke.log
 
+      - name: Test packaged Chrome extension behind deny proxy
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:chrome:offline
+
+      - name: Test packaged Edge extension behind deny proxy
+        env:
+          EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:edge:offline
+
       - name: Block release pending exception readiness
         run: |
-          echo "::error::Real-extension offline exception tests are not integrated yet."
-          echo "::error::Uncaught and noexcept termination diagnostics are incomplete."
+          echo "::error::Complete offline native-folder and manual browser acceptance."
           echo "::error::Pinned toolchain artifacts have not been mirrored."
-          echo "::error::Third-party license notices require completion and verification."
+          echo "::error::Complete provenance and license verification, and review termination-handler limitations."
           exit 1
 
       - name: Package release artifacts

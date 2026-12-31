@@ -103,10 +103,25 @@ jobs:
           npm run test:browser:edge:extension | tee edge-smoke.log
           grep -Eq '^Extension ID: [a-p]{32}$' edge-smoke.log
 
+      - name: Test packaged Chrome extension behind deny proxy
+        if: steps.detect_version.outputs.changed == 'true'
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:chrome:offline
+
+      - name: Test packaged Edge extension behind deny proxy
+        if: steps.detect_version.outputs.changed == 'true'
+        env:
+          EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:edge:offline
+
       - name: Block release candidate pending exception readiness
         if: steps.detect_version.outputs.changed == 'true'
         run: |
-          echo "::error::Complete offline browser acceptance, termination diagnostics, artifact mirroring, and third-party license verification before distributing release candidates."
+          echo "::error::Complete offline native-folder and manual browser acceptance before distributing release candidates."
+          echo "::error::Complete toolchain mirroring, provenance and license verification, and review termination-handler limitations."
           exit 1
 
       - name: Package release artifacts

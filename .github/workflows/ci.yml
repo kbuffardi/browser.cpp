@@ -72,3 +72,15 @@ jobs:
           set -o pipefail
           npm run test:browser:edge:extension | tee edge-smoke.log
           grep -Eq '^Extension ID: [a-p]{32}$' edge-smoke.log
+
+      - name: Test packaged Chrome extension behind deny proxy
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:chrome:offline
+
+      - name: Test packaged Edge extension behind deny proxy
+        env:
+          EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:edge:offline
