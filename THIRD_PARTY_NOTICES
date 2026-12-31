@@ -3,6 +3,13 @@ THIRD-PARTY NOTICES
 Additional notices for Monaco's bundled components are included in
 MONACO_THIRD_PARTY_NOTICES in the release ZIP.
 
+DOMPurify 3.0.5, embedded in Monaco:
+Copyright 2023 Dr.-Ing. Mario Heiderich, Cure53.
+https://github.com/cure53/DOMPurify/tree/3.0.5
+DOMPurify is available under Apache-2.0 or MPL-2.0; this distribution uses
+the Apache-2.0 option, reproduced below. Monaco's embedded copy differs
+from the upstream npm distribution.
+
 Toolchain provenance
 ====================
 Clang and lld artifacts: cppstudio-io/wasm-clang-runtime v0.1.0,

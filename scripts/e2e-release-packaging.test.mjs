@@ -364,6 +364,16 @@ test('e2e: third-party notices include the bundled UI dependency licenses', () =
   }
 });
 
+test('e2e: third-party notices identify Monaco embedded DOMPurify', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const embedded = fs.readFileSync(path.join(repoRoot, 'node_modules', 'monaco-editor',
+    'esm', 'vs', 'base', 'browser', 'dompurify', 'dompurify.js'), 'utf8');
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'utf8');
+  assert.match(embedded, /DOMPurify 3\.0\.5/);
+  assert.match(notices, /DOMPurify 3\.0\.5[\s\S]*Copyright 2023 Dr\.-Ing\. Mario Heiderich, Cure53/);
+  assert.match(notices, /DOMPurify is available under Apache-2\.0 or MPL-2\.0/);
+});
+
 test('e2e: release includes and requires Monaco third-party notices', () => {
   const repoRoot = makeRepoFixture();
   const result = createReleaseArtifacts({ repoRoot });
