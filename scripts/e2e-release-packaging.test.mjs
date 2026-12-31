@@ -152,6 +152,19 @@ test('e2e: deprecated Firefox is excluded from automated release workflows', () 
   assert.doesNotMatch(ciWorkflow, /test:browser:firefox/);
 });
 
+test('e2e: Ubuntu browser smoke gates retain sandboxing and require real extensions', () => {
+  for (const workflowPath of [ciWorkflowPath, releaseCandidateWorkflowPath, releaseWorkflowPath]) {
+    const workflow = fs.readFileSync(workflowPath, 'utf8');
+    for (const browser of ['Chrome', 'Edge']) {
+      const step = workflow.match(new RegExp(`- name: Test ${browser} extension\\n([\\s\\S]*?)(?=\\n      - name:|$)`));
+      assert.ok(step, `${workflowPath} lacks the ${browser} smoke gate`);
+      assert.match(step[1], /CHROME_DEVEL_SANDBOX: \/opt\/google\/chrome\/chrome-sandbox/);
+      assert.match(step[1], /Extension ID: \[a-p\]\{32\}/);
+      assert.doesNotMatch(step[1], /--no-sandbox/);
+    }
+  }
+});
+
 test('e2e: release version sync fails on source manifest mismatch', () => {
   const repoRoot = makeRepoFixture();
   writeJson(path.join(repoRoot, 'manifest.json'), {

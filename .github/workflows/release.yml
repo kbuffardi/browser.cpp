@@ -154,6 +154,7 @@ jobs:
       - name: Test Chrome extension
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
           BROWSER_SMOKE_HEADLESS: '1'
         run: |
           set -o pipefail
@@ -163,6 +164,7 @@ jobs:
       - name: Test Edge extension
         env:
           EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
           BROWSER_SMOKE_HEADLESS: '1'
         run: |
           set -o pipefail
