@@ -153,12 +153,27 @@ test('e2e: deprecated Firefox is excluded from automated release workflows', () 
 });
 
 test('e2e: Ubuntu browser smoke gates retain sandboxing and require real extensions', () => {
+  const sandboxScriptPath = path.join(path.dirname(ciWorkflowPath), '..', '..', 'scripts', 'configure-ci-browser-sandbox.sh');
+  const sandboxScript = fs.readFileSync(sandboxScriptPath, 'utf8');
+  assert.match(sandboxScript, /RUNNER_ENVIRONMENT.*github-hosted/);
+  assert.match(sandboxScript, /\/opt\/hostedtoolcache\/setup-chrome\/chrome\/stable\/x64\/chrome/);
+  assert.match(sandboxScript, /\/opt\/hostedtoolcache\/msedge\/stable\/x64\/msedge/);
+  assert.match(sandboxScript, /userns,/);
+  assert.match(sandboxScript, /apparmor_parser/);
+  const { spawnSync } = require('node:child_process');
+  const localRun = spawnSync('bash', [sandboxScriptPath], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_ACTIONS: '', RUNNER_ENVIRONMENT: '', RUNNER_OS: '' },
+  });
+  assert.notEqual(localRun.status, 0);
+  assert.match(localRun.stderr, /restricted to GitHub-hosted Linux runners/);
   for (const workflowPath of [ciWorkflowPath, releaseCandidateWorkflowPath, releaseWorkflowPath]) {
     const workflow = fs.readFileSync(workflowPath, 'utf8');
+    assert.match(workflow, /run: bash scripts\/configure-ci-browser-sandbox\.sh/);
     for (const browser of ['Chrome', 'Edge']) {
       const step = workflow.match(new RegExp(`- name: Test ${browser} extension\\n([\\s\\S]*?)(?=\\n      - name:|$)`));
       assert.ok(step, `${workflowPath} lacks the ${browser} smoke gate`);
-      assert.match(step[1], /CHROME_DEVEL_SANDBOX: \/opt\/google\/chrome\/chrome-sandbox/);
+      assert.doesNotMatch(step[1], /CHROME_DEVEL_SANDBOX/);
       assert.match(step[1], /Extension ID: \[a-p\]\{32\}/);
       assert.doesNotMatch(step[1], /--no-sandbox/);
     }

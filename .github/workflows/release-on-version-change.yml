@@ -79,11 +79,14 @@ jobs:
         id: edge
         uses: browser-actions/setup-edge@v1
 
+      - name: Configure browser sandbox
+        if: steps.detect_version.outputs.changed == 'true'
+        run: bash scripts/configure-ci-browser-sandbox.sh
+
       - name: Test Chrome extension
         if: steps.detect_version.outputs.changed == 'true'
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
           BROWSER_SMOKE_HEADLESS: '1'
         run: |
           set -o pipefail
@@ -94,7 +97,6 @@ jobs:
         if: steps.detect_version.outputs.changed == 'true'
         env:
           EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
-          CHROME_DEVEL_SANDBOX: /opt/google/chrome/chrome-sandbox
           BROWSER_SMOKE_HEADLESS: '1'
         run: |
           set -o pipefail
