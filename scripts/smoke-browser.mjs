@@ -1712,6 +1712,10 @@ async function main() {
       console.log(`Extension ID: <hosted-fallback>`);
       return;
     }
+  } catch (error) {
+    await waitForExit(proc, 1_000);
+    const stderr = browserStderr.trim().slice(-8_000);
+    throw new Error(`${error.message}${stderr ? `\nBrowser stderr:\n${stderr}` : ''}`, { cause: error });
   } finally {
     try {
       await cdp.send('Browser.close', {}, null, 5_000);

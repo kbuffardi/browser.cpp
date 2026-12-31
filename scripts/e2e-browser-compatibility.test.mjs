@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   collectBrowserCapabilities,
@@ -8,6 +11,29 @@ import {
   formatBrowserCompatibilityMessage,
   getChromiumMajor,
 } from '../src/ui/browser-capabilities.mjs';
+
+test('browser smoke reports browser stderr when launch fails', () => {
+  const distDir = mkdtempSync(path.join(os.tmpdir(), 'browser-cpp-smoke-test-'));
+  try {
+    writeFileSync(path.join(distDir, 'manifest.json'), '{}');
+    const result = spawnSync(process.execPath, ['scripts/smoke-browser.mjs', 'chrome'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        CHROME_PATH: process.execPath,
+        BROWSER_SMOKE_DIST_DIR: distDir,
+        BROWSER_SMOKE_HEADLESS: '1',
+        BROWSER_SMOKE_ONLY: 'extension',
+        BROWSER_SMOKE_DEBUG: '0',
+      },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /bad option.*--headless/i);
+  } finally {
+    rmSync(distDir, { recursive: true, force: true });
+  }
+});
 
 function chromiumLikeRoot(overrides = {}) {
   return {
