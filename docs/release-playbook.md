@@ -8,13 +8,17 @@ being integrated. Do not tag or publish an application release, or claim
 browser support, until every gate below passes. The separately approved
 toolchain-only prerelease is not an application release.
 
-Known blockers include real offline extension exception tests, artifact
-provenance and license review including
-`THIRD_PARTY_NOTICES`, and the manual browser evidence described below.
+Known blockers include real offline extension exception tests, license review
+including `THIRD_PARTY_NOTICES`, and the manual browser evidence described below.
 The pinned Clang and LLD binaries are available from the
 [toolchain-only mirror](https://github.com/kbuffardi/browser.cpp/releases/tag/toolchain-wasm-clang-v0.1.0);
 their matching hashes establish byte identity, not independently verified
-build provenance. WASI SDK archives remain pinned upstream.
+build provenance. For 0.7.0 the maintainer accepted the upstream release
+digests and published source/build information, with that trust limitation.
+The [upstream compiler release](https://github.com/cppstudio-io/wasm-clang-runtime/releases/tag/v0.1.0)
+and [build notes](https://github.com/cppstudio-io/wasm-clang-runtime/blob/v0.1.0/docs/build-notes.md)
+document the source and build process; the binaries have not been independently
+rebuilt or attested. WASI SDK archives remain pinned upstream.
 The standard WASI command startup emits `C++ program terminated` for uncaught
 throws and `noexcept` termination; custom/no-entry builds do not use that
 wrapper. User-installed terminate handlers are honored after the wrapper's
@@ -60,7 +64,7 @@ terminal LTO and termination diagnostics with an in-memory workspace.
 The packaged Chrome and Edge smoke tests also deny network requests through
 a proxy and check HTTP and HTTPS canaries. These automated tests do **not**
 establish OS-level network disconnection or native-folder acceptance.
-Complete that manual offline acceptance and verify the provenance and notices
+Complete that manual offline acceptance and verify the notices
 before replacing the explicit candidate and release
 workflow blocks. A passing Node test is not a browser pass.
 The version-bump PR workflow uploads a release candidate only after its gates

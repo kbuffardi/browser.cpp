@@ -121,7 +121,7 @@ jobs:
         if: steps.detect_version.outputs.changed == 'true'
         run: |
           echo "::error::Complete offline native-folder and manual browser acceptance before distributing release candidates."
-          echo "::error::Complete provenance and license verification, and review termination-handler limitations."
+          echo "::error::Complete license verification, and review termination-handler limitations."
           exit 1
 
       - name: Package release artifacts

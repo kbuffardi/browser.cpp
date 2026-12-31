@@ -187,7 +187,7 @@ jobs:
       - name: Block release pending exception readiness
         run: |
           echo "::error::Complete offline native-folder and manual browser acceptance."
-          echo "::error::Complete provenance and license verification, and review termination-handler limitations."
+          echo "::error::Complete license verification, and review termination-handler limitations."
           exit 1
 
       - name: Package release artifacts
