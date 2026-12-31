@@ -39,8 +39,8 @@ async function run(binary) {
   try {
     instance.exports._start();
   } catch (error) {
-    if (!error?.__wasi_exit__) throw error;
-    assert.equal(error.code, 0);
+    if (!(error instanceof WebAssembly.RuntimeError) || runtime.getExitCode() === null) throw error;
+    assert.equal(runtime.getExitCode(), 0);
   }
   return stdout;
 }

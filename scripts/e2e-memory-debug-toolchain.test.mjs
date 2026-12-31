@@ -57,7 +57,7 @@ async function runMemoryDebugBinary(binary) {
   try {
     instance.exports._start();
   } catch (error) {
-    if (error?.__wasi_exit__) exitCode = error.code;
+    if (error instanceof WebAssembly.RuntimeError && runtime.getExitCode() !== null) exitCode = runtime.getExitCode();
     else if (isMemoryDebugRuntimeError(error)) exitCode = error.exitCode;
     else if (error instanceof WebAssembly.RuntimeError) exitCode = 134;
     else throw error;

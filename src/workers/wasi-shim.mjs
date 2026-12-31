@@ -12,6 +12,17 @@ const WASI_ERRNO_SPIPE = 70;
 const WASI_FDFLAG_APPEND = 1;
 const VFS_PREOPEN_FD = 3;
 
+// A Wasm trap cannot be caught by C++ catch(...), unlike a JS-thrown sentinel.
+// The exported function records the exit code through its import, then traps.
+const EXIT_MODULE = new WebAssembly.Module(Uint8Array.from([
+  0, 97, 115, 109, 1, 0, 0, 0,
+  1, 5, 1, 96, 1, 127, 0,
+  2, 14, 1, 3, 101, 110, 118, 6, 114, 101, 99, 111, 114, 100, 0, 0,
+  3, 2, 1, 0,
+  7, 8, 1, 4, 101, 120, 105, 116, 0, 1,
+  10, 9, 1, 7, 0, 32, 0, 16, 0, 0, 11,
+]));
+
 function normVfsPath(p) {
   const parts = [];
   for (const seg of String(p || '').split('/')) {
@@ -48,6 +59,10 @@ export function createWasiRuntime({
   let runVfsDeletes = new Set();
   let runFds = new Map();
   let runNextFd = 4;
+  let exitCode = null;
+  const procExit = new WebAssembly.Instance(EXIT_MODULE, {
+    env: { record: (code) => { exitCode = code >>> 0; } },
+  }).exports.exit;
   const stdinMode = stdin?.mode || 'none';
   let sharedBuffer = null;
   let sabControl = null;
@@ -166,6 +181,7 @@ export function createWasiRuntime({
   }
 
   function initRunVfs(vfsFiles = []) {
+    exitCode = null;
     runVfs = new Map();
     runVfsDirty = new Set();
     runVfsDeletes = new Set();
@@ -314,9 +330,7 @@ export function createWasiRuntime({
       return WASI_ERRNO_SUCCESS;
     },
 
-    proc_exit(code) {
-      throw { __wasi_exit__: true, code };
-    },
+    proc_exit: procExit,
 
     environ_sizes_get(countPtr, bufSizePtr) {
       view().setUint32(countPtr, 0, true);
@@ -531,6 +545,7 @@ export function createWasiRuntime({
     wasi,
     setMemory,
     getMemoryForTesting,
+    getExitCode: () => exitCode,
     initRunVfs,
     flushRunFds,
     getDirtyVfsFiles,

@@ -21,7 +21,7 @@ async function run(binary) {
   const { instance } = await WebAssembly.instantiate(binary, { wasi_snapshot_preview1: runtime.wasi });
   runtime.setMemory(instance.exports.memory);
   try { instance.exports._start(); } catch (error) {
-    if (!error?.__wasi_exit__ || error.code !== 0) throw error;
+    if (!(error instanceof WebAssembly.RuntimeError) || runtime.getExitCode() !== 0) throw error;
   }
   return stdout;
 }
@@ -153,6 +153,18 @@ test('worker compiles overlays, reports diagnostics, and preserves run protocol'
       assert.notEqual(run.find((message) => message.type === 'run-result').exitCode, 0);
       assert.match(stderr, /terminat|uncaught|runtime error/i);
       assert.doesNotMatch(stderr, /\[object WebAssembly\.Exception\]/);
+    }
+
+    for (const source of [
+      '#include <cstdlib>\nint main(){try {std::_Exit(42);} catch(...) {return 10;}}',
+      '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} void fail() noexcept {throw 1;} int main(){std::set_terminate(handler); fail();}',
+    ]) {
+      const build = await dispatch({
+        type: 'compile', sourcePaths: ['main.cpp'], files: [{ path: 'main.cpp', content: source }],
+      });
+      assert.equal(build.find((message) => message.type === 'compile-result').success, true);
+      const run = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
+      assert.equal(run.find((message) => message.type === 'run-result').exitCode, 42);
     }
 
     // A module whose exported _start throws a WebAssembly tag with no payload.

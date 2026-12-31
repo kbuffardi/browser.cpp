@@ -325,8 +325,8 @@ async function run({ stdin, vfsFiles = [], binaryBytes = null }) {
     if (useJspi) await invokeWasiStart(instance);
     else instance.exports._start();
   } catch (e) {
-    if (e && e.__wasi_exit__) {
-      exitCode = e.code;
+    if (e instanceof WebAssembly.RuntimeError && wasiRuntime.getExitCode() !== null) {
+      exitCode = wasiRuntime.getExitCode();
     } else if (isMemoryDebugRuntimeError(e)) {
       exitCode = e.exitCode;
     } else if (typeof WebAssembly.Exception === 'function' && e instanceof WebAssembly.Exception) {

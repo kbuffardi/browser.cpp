@@ -56,8 +56,8 @@ async function run(binary, debug) {
   runtime.setMemory(instance.exports.memory);
   let exitCode = 0;
   try { instance.exports._start(); } catch (error) {
-    if (!error?.__wasi_exit__) throw error;
-    exitCode = error.code;
+    if (!(error instanceof WebAssembly.RuntimeError) || runtime.getExitCode() === null) throw error;
+    exitCode = runtime.getExitCode();
   }
   return { stdout, stderr, exitCode };
 }
