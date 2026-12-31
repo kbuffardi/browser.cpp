@@ -12,7 +12,7 @@
  * release; the SDK inputs remain upstream. All are SHA-256 checked.
  * Hashes establish byte identity, not independent source provenance.
  * cppstudio-io/wasm-clang-runtime and wasi-sdk declare Apache-2.0; SDK contents
- * include other LLVM/WASI components whose notices still require release review.
+ * include other LLVM/WASI components documented in THIRD_PARTY_NOTICES.
  * The macOS SDK is used only as a cross-platform source of Clang resource files;
  * no host executable is used. System tar is required for input extraction.
  */
