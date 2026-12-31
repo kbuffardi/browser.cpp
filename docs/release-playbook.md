@@ -8,8 +8,8 @@ being integrated. Do not tag or publish an application release, or claim
 browser support, until every gate below passes. The separately approved
 toolchain-only prerelease is not an application release.
 
-Known blockers include an evidenced Chromium minimum, real offline extension
-exception tests, artifact provenance and license review including
+Known blockers include real offline extension exception tests, artifact
+provenance and license review including
 `THIRD_PARTY_NOTICES`, and the manual browser evidence described below.
 The pinned Clang and LLD binaries are available from the
 [toolchain-only mirror](https://github.com/kbuffardi/browser.cpp/releases/tag/toolchain-wasm-clang-v0.1.0);
@@ -28,8 +28,9 @@ real-folder, or full-suite acceptance.
 Node 22.24 passed host/compiler/exception/debug regression cases and the
 48-case exception matrix against the reproducible sysroot. Chrome 136 failed
 to compile the exception fixture,
-while Chrome 137 passed plain and LTO prototype checks. The Chrome 137
-extension smoke above is additional evidence, not packaged offline validation.
+while Chrome 137 passed plain and LTO prototype checks. A packaged Chrome 137
+extension smoke also passed behind a deny proxy; this is not OS-disconnected
+native-folder validation.
 `.nvmrc` remains on Node 22.
 
 ## Automated gates
@@ -97,6 +98,10 @@ Chromium. Record the exact commit SHA, ZIP SHA256, browser versions, operating
 system, test date, results, and links or paths to detailed logs/screenshots.
 Test with networking blocked after installation. At minimum:
 
+- For Brave, explicitly enable **File System Access API** at
+  `brave://flags/#file-system-access-api`, relaunch, and record the opt-in.
+  The flag is browser-wide, exposes the API to other eligible sites, and does
+  not itself grant file access. Default Brave does not meet full parity.
 - Load the unpacked contents of the ZIP and open the real extension page.
 - Compile and run cross-file and standard-library exceptions, with and without
   `-flto`; check stdout, diagnostics, and exit status, including uncaught errors.
@@ -122,9 +127,9 @@ that manual tests happened; review the underlying evidence before dispatch.
 ## Browser and deployment scope
 
 Chrome, Edge, Brave and Chromium are release targets subject to the gates above.
-The manifest's current Chrome minimum is not evidence that the new exception
-encoding works at that version; establish the minimum experimentally and keep
-the manifest, capability checks and documentation consistent before release.
+Brave support requires the documented File System Access API opt-in. The
+packaged Chrome 137 proxy smoke supports the declared minimum but does not
+replace manual acceptance.
 
 Firefox is unsupported for 0.7.0. No Firefox package, AMO submission, or signed
 XPI is part of the release. Firefox source is retained for migration and a

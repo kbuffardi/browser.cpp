@@ -8,6 +8,7 @@ import { PNG } from 'pngjs';
 import { getVisualTheme } from '../src/ui/themes.mjs';
 import { findMatchingExtensionId } from './browser-extension-discovery.mjs';
 import { CANARY_URL, HTTPS_CANARY_URL, startOfflineProxy } from './browser-offline-proxy.mjs';
+import { browserFeatureArgs } from './browser-smoke-options.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = process.env.BROWSER_SMOKE_DIST_DIR || path.join(repoRoot, 'dist');
@@ -1675,6 +1676,7 @@ async function main() {
   const offline = process.env.BROWSER_SMOKE_OFFLINE === '1';
   assert(!offline || process.env.BROWSER_SMOKE_ONLY === 'extension',
     'Offline smoke requires BROWSER_SMOKE_ONLY=extension.');
+  const featureArgs = browserFeatureArgs(target, process.env);
 
   const browserPath = findBrowserExecutable(target);
   const browserFamily = browserFamilyLabel(browserPath);
@@ -1695,8 +1697,10 @@ async function main() {
     '--enable-logging=stderr',
     '--v=1',
     '--vmodule=extensions=2,extension*=2,chrome/browser/extensions=2',
+    ...featureArgs,
     'about:blank',
   ];
+  if (featureArgs.length) console.log('Brave File System Access API enabled for this temporary profile.');
 
   if (process.env.BROWSER_SMOKE_HEADLESS === '1') {
     args.unshift('--headless=new');

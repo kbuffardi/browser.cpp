@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { browserFeatureArgs } from './browser-smoke-options.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -28,6 +29,20 @@ const {
 const { validateAmoCredentials } = require('./firefox-webext.js');
 const { buildTargetManifests } = require('./build-target-manifest.js');
 const { INPUTS } = require('./fetch-clang-wasm.js');
+
+test('e2e: Brave smoke picker opt-in is explicit and limited to Brave', () => {
+  assert.deepEqual(browserFeatureArgs('brave', {}), []);
+  assert.deepEqual(browserFeatureArgs('brave', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '0' }), []);
+  assert.deepEqual(
+    browserFeatureArgs('brave', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '1' }),
+    ['--enable-features=FileSystemAccessAPI']
+  );
+  assert.deepEqual(
+    browserFeatureArgs('chrome', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '1' }),
+    []
+  );
+  assert.deepEqual(browserFeatureArgs('edge', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '1' }), []);
+});
 
 const releaseWorkflowPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),

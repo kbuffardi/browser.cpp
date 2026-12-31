@@ -244,8 +244,8 @@ the active file. **Compile & Run** runs the actual built artifact (honouring a
 
 The 0.7.0 release targets desktop Chrome, Edge, Brave, and Chromium. The
 manifest requires Chromium 137 or later: exception fixtures fail in Chrome 136
-and pass in Chrome 137. The complete extension still requires verification at
-that minimum before release.
+and pass in Chrome 137. A packaged extension smoke also passed in Chrome 137;
+the manual release acceptance remains outstanding.
 
 Firefox is unsupported for 0.7.0. Existing Firefox source remains for migration
 and future removal work; no Firefox release artifact or signing is planned.
@@ -259,6 +259,13 @@ Full parity requires:
 - `SharedArrayBuffer` and `Atomics.waitAsync` for Chromium live interactive stdin
 - Support for the selected WebAssembly exception encoding
 - Managed browser policies that allow local file read/write prompts
+
+Brave disables the File System Access API by default. To use native file and
+folder access, open `brave://flags/#file-system-access-api`, set **File System
+Access API** to **Enabled**, and relaunch Brave. This browser-wide setting makes
+the API available to other eligible sites too; it does not itself grant them
+access to files. To undo it, return the flag to **Default** and relaunch.
+Default Brave without this opt-in does not meet the full-parity requirements.
 
 ### Release-blocking checks
 
@@ -283,7 +290,7 @@ Run smoke tests for each Chromium-family target:
 ```bash
 npm run test:browser:chrome
 npm run test:browser:edge
-npm run test:browser:brave
+BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS=1 npm run test:browser:brave
 npm run test:browser:chromium
 ```
 
@@ -301,6 +308,11 @@ for the full release flow and the remaining human-owned publish steps.
 The smoke runner auto-discovers common browser install paths. Override discovery
 with `CHROME_PATH`, `EDGE_PATH`, `BRAVE_PATH`, `CHROMIUM_PATH`, or a generic
 `BROWSER_PATH`.
+The Brave smoke uses a disposable profile, so it requires the explicit
+`BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS=1` opt-in even if the user's Brave
+profile has the flag enabled. It does not change the user's browser settings.
+Set the same variable when running the aggregate `npm run test:browser`; it
+only affects the Brave launch.
 
 If auto-discovery misses a browser, set the path explicitly before running a
 single target:
@@ -308,7 +320,7 @@ single target:
 ```bash
 CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:browser:chrome
 EDGE_PATH="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" npm run test:browser:edge
-BRAVE_PATH="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" npm run test:browser:brave
+BRAVE_PATH="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS=1 npm run test:browser:brave
 CHROMIUM_PATH="/Applications/Chromium.app/Contents/MacOS/Chromium" npm run test:browser:chromium
 ```
 
