@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import { getVisualTheme } from '../src/ui/themes.mjs';
+import { findMatchingExtensionId } from './browser-extension-discovery.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = process.env.BROWSER_SMOKE_DIST_DIR || path.join(repoRoot, 'dist');
@@ -1424,47 +1425,23 @@ async function discoverExtensionId(cdp, userDataDir, extensionDir) {
     const prefsId = discoverExtensionIdFromPreferences(userDataDir, extensionDir);
     if (prefsId) return prefsId;
 
-    const { targetInfos } = await cdp.send('Target.getTargets');
-    const candidates = targetInfos.filter((item) => {
-      return item.url?.startsWith('chrome-extension://') &&
-        (
-          item.url.endsWith('/service-worker.js') ||
-          item.url.endsWith('/service_worker.js') ||
-          item.url.includes('/service-worker.js') ||
-          item.url.includes('/service_worker.js') ||
-          item.type === 'service_worker' ||
-          item.type === 'background_page'
-        );
-    });
-
-    let fallbackServiceWorkerId = null;
-    for (const targetInfo of candidates) {
-      const id = targetInfo.url?.match(/^chrome-extension:\/\/([^/]+)/)?.[1] || null;
-      if (!id) continue;
-      if (targetInfo.type === 'service_worker' && !fallbackServiceWorkerId) {
-        fallbackServiceWorkerId = id;
-      }
+    const { targetInfos } = await cdp.send('Target.getTargets', {}, null, 5_000);
+    return findMatchingExtensionId(targetInfos, async (targetInfo) => {
+      const { sessionId } = await cdp.send('Target.attachToTarget', {
+        targetId: targetInfo.targetId,
+        flatten: true,
+      }, null, 5_000);
       try {
-        const { sessionId } = await cdp.send('Target.attachToTarget', {
-          targetId: targetInfo.targetId,
-          flatten: true,
-        }, null, 5_000);
         await cdp.send('Runtime.enable', {}, sessionId, 5_000);
-        const manifestName = await evaluate(
+        return await evaluate(
           cdp,
           sessionId,
           'globalThis.chrome?.runtime?.getManifest?.().name || ""'
         );
+      } finally {
         await cdp.send('Target.detachFromTarget', { sessionId }, null, 5_000);
-        if (manifestName === 'browser.cpp') return id;
-      } catch {
-        // Target may disappear while Chrome starts extension service workers.
       }
-    }
-
-    if (fallbackServiceWorkerId) return fallbackServiceWorkerId;
-
-    return null;
+    });
   }, 'loaded extension ID', 30_000);
 }
 

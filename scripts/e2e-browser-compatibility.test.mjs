@@ -11,6 +11,16 @@ import {
   formatBrowserCompatibilityMessage,
   getChromiumMajor,
 } from '../src/ui/browser-capabilities.mjs';
+import { findMatchingExtensionId } from './browser-extension-discovery.mjs';
+
+test('browser smoke ignores unrelated extension workers while waiting for browser.cpp', async () => {
+  const builtIn = { type: 'service_worker', targetId: 'builtin', url: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/service-worker.js' };
+  const project = { type: 'service_worker', targetId: 'project', url: 'chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/service-worker.js' };
+  const manifestName = async (target) => target.targetId === 'project' ? 'browser.cpp' : 'Built-in extension';
+
+  assert.equal(await findMatchingExtensionId([builtIn], manifestName), null);
+  assert.equal(await findMatchingExtensionId([builtIn, project], manifestName), 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+});
 
 test('browser smoke reports browser stderr when launch fails', () => {
   const distDir = mkdtempSync(path.join(os.tmpdir(), 'browser-cpp-smoke-test-'));
