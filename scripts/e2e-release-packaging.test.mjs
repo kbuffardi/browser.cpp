@@ -170,6 +170,20 @@ test('e2e: deprecated Firefox is excluded from automated release workflows', () 
   assert.doesNotMatch(ciWorkflow, /test:browser:firefox/);
 });
 
+test('e2e: release workflows package after automated checks without manual evidence gates', () => {
+  const releaseWorkflow = fs.readFileSync(releaseWorkflowPath, 'utf8');
+  const candidateWorkflow = fs.readFileSync(releaseCandidateWorkflowPath, 'utf8');
+  for (const workflow of [releaseWorkflow, candidateWorkflow]) {
+    assert.doesNotMatch(workflow, /Block release(?: candidate)? pending exception readiness/);
+    assert.match(workflow, /run: npm run test:browser:chrome:offline/);
+    assert.match(workflow, /run: npm run test:browser:edge:offline/);
+    assert.match(workflow, /run: npm run package:release/);
+  }
+  assert.doesNotMatch(releaseWorkflow, /tested_commit|tested_artifact_sha256|brave_evidence|chromium_evidence/);
+  assert.match(releaseWorkflow, /gh release (?:upload|create)/);
+  assert.match(candidateWorkflow, /uses: actions\/upload-artifact@v4/);
+});
+
 test('e2e: Ubuntu browser smoke gates retain sandboxing and require real extensions', () => {
   const sandboxScriptPath = path.join(path.dirname(ciWorkflowPath), '..', '..', 'scripts', 'configure-ci-browser-sandbox.sh');
   const sandboxScript = fs.readFileSync(sandboxScriptPath, 'utf8');

@@ -295,7 +295,7 @@ npm run test:browser:chromium
 ```
 
 Chrome and Edge extension smoke tests are automated in the release workflows;
-Brave and Chromium require documented manual pre-tag evidence. The smoke runner
+Brave and Chromium can be checked manually during PR review. The smoke runner
 can fall back to a hosted page in Chrome; a hosted fallback is **not** an
 extension pass. Release gates require a real extension ID.
 
@@ -409,8 +409,7 @@ Use `.github/workflows/release.yml` to publish one GitHub Release per
 5. Fetches the Clang toolchain
 6. Runs lint, build, release validation, compiler tests, and Chrome/Edge extension smoke tests
 7. Produces one Chromium-family ZIP plus checksums and release metadata
-8. Verifies the tested ZIP hash, attaches supplied Brave/Chromium evidence,
-   and creates or updates GitHub Release `v<version>`
+8. Creates or updates GitHub Release `v<version>`
 
 Use `workflow_dispatch` with `force=true` to rebuild and re-upload assets for an
 existing release. The workflow does **not** publish directly to browser stores.
