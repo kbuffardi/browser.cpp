@@ -1648,6 +1648,7 @@ int main() {
   for (const [label, source] of [
     ['uncaught', 'int main(){throw 42;}'],
     ['noexcept', 'void fail() noexcept {throw 42;} int main(){fail();}'],
+    ['early initializer', '#pragma clang diagnostic ignored "-Winit-priority-reserved"\nstruct T { T(){throw 42;} }; __attribute__((init_priority(100))) T value; int main(){}'],
   ]) {
     await waitFor(async () => evaluate(cdp, sessionId,
       `document.getElementById('btn-stop-run')?.disabled`), `${label} setup`, 30_000);
@@ -1665,6 +1666,27 @@ int main() {
     }, `${label} termination diagnostic`, 120_000);
   }
   trace('Extension termination diagnostics passed.');
+
+  await waitFor(async () => evaluate(cdp, sessionId,
+    `document.getElementById('btn-stop-run')?.disabled`), 'early handler setup', 30_000);
+  const beforeHandler = await evaluate(cdp, sessionId,
+    `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+  const handlerExitCount = beforeHandler.split('Process exited with code 42.').length;
+  await replaceEditorText(cdp, sessionId, `#include <exception>
+#include <cstdlib>
+#pragma clang diagnostic ignored "-Winit-priority-reserved"
+void handler(){std::_Exit(42);}
+struct Init { Init(){std::set_terminate(handler);} };
+__attribute__((init_priority(100))) Init init;
+int main(){throw 1;}
+`);
+  await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
+  await waitFor(async () => {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    return text.split('Process exited with code 42.').length > handlerExitCount;
+  }, 'early user terminate handler', 120_000);
+  trace('Extension early terminate handler passed.');
 
   assert(consoleErrors.length === 0, `Browser console errors were reported:\n${consoleErrors.join('\n')}`);
 

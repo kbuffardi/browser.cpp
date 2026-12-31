@@ -21,9 +21,8 @@ document the source and build process; the binaries have not been independently
 rebuilt or attested. WASI SDK archives remain pinned upstream.
 The standard WASI command startup emits `C++ program terminated` for uncaught
 throws and `noexcept` termination; custom/no-entry builds do not use that
-wrapper. User-installed terminate handlers are honored after the wrapper's
-early initializer, but exceptionally early initialization order remains a
-limitation to consider in release acceptance.
+wrapper. Standard startup installs the default handler before global
+constructors, preserving handlers installed by constructors or `main`.
 Headless Chrome 137.0.7151.119 and Edge 159.0.4402.72 passed real-extension
 toolbar stream and exception smoke tests and terminal `-flto` exception tests
 using an in-memory workspace fixture. These checks do not establish offline,

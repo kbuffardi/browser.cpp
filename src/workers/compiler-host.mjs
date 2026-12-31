@@ -161,11 +161,6 @@ static void browser_cpp_terminate() {
   std::abort();
 }
 
-__attribute__((constructor(101)))
-static void browser_cpp_install_terminate_handler() {
-  std::set_terminate(browser_cpp_terminate);
-}
-
 extern "C" int __real___main_void();
 extern "C" int __wrap___main_void() {
   try { return __real___main_void(); }
@@ -174,6 +169,7 @@ extern "C" int __wrap___main_void() {
 
 extern "C" void __real___wasm_call_ctors();
 extern "C" void __wrap___wasm_call_ctors() {
+  std::set_terminate(browser_cpp_terminate);
   try { __real___wasm_call_ctors(); }
   catch (...) { if (std::current_exception()) std::terminate(); throw; }
 }

@@ -194,6 +194,7 @@ test('worker compiles overlays, reports diagnostics, and preserves run protocol'
         'int main(){throw 42;}',
         'void fail() noexcept {throw 42;} int main(){fail();}',
         'struct T { T(){throw 42;} }; T value; int main(){}',
+        '#pragma clang diagnostic ignored "-Winit-priority-reserved"\nstruct T { T(){throw 42;} }; __attribute__((init_priority(100))) T value; int main(){}',
         'struct T { ~T() noexcept(false) {throw 42;} }; T value; int main(){}',
       ]) {
         const build = await dispatch({
@@ -208,18 +209,23 @@ test('worker compiles overlays, reports diagnostics, and preserves run protocol'
       }
     }
 
-    for (const source of [
-      '#include <cstdlib>\nint main(){try {std::_Exit(42);} catch(...) {return 10;}}',
-      '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} void fail() noexcept {throw 1;} int main(){std::set_terminate(handler); fail();}',
-      '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} int main(){std::set_terminate(handler); throw 1;}',
-      '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} struct Init { Init(){std::set_terminate(handler);} }; __attribute__((init_priority(101))) Init init; int main(){throw 1;}',
-    ]) {
-      const build = await dispatch({
-        type: 'compile', sourcePaths: ['main.cpp'], files: [{ path: 'main.cpp', content: source }],
-      });
-      assert.equal(build.find((message) => message.type === 'compile-result').success, true);
-      const run = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
-      assert.equal(run.find((message) => message.type === 'run-result').exitCode, 42);
+    for (const flags of [[], ['-flto']]) {
+      for (const source of [
+        '#include <cstdlib>\nint main(){try {std::_Exit(42);} catch(...) {return 10;}}',
+        '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} void fail() noexcept {throw 1;} int main(){std::set_terminate(handler); fail();}',
+        '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} int main(){std::set_terminate(handler); throw 1;}',
+        '#include <exception>\n#include <cstdlib>\nvoid handler(){std::_Exit(42);} struct Init { Init(){std::set_terminate(handler);} }; __attribute__((init_priority(101))) Init init; int main(){throw 1;}',
+        '#include <exception>\n#include <cstdlib>\n#pragma clang diagnostic ignored "-Winit-priority-reserved"\nvoid handler(){std::_Exit(42);} struct Init { Init(){std::set_terminate(handler);} }; __attribute__((init_priority(100))) Init init; int main(){throw 1;}',
+        '#include <exception>\n#include <cstdlib>\n#pragma clang diagnostic ignored "-Winit-priority-reserved"\nvoid handler(){std::_Exit(42);} struct Init { Init(){std::set_terminate(handler); throw 1;} }; __attribute__((init_priority(100))) Init init; int main(){}',
+      ]) {
+        const build = await dispatch({
+          type: 'compile', sourcePaths: ['main.cpp'], flags, files: [{ path: 'main.cpp', content: source }],
+        });
+        assert.equal(build.find((message) => message.type === 'compile-result').success, true,
+          build.find((message) => message.type === 'compile-result').diagnostics);
+        const run = await dispatch({ type: 'run', stdinMode: 'none', vfsFiles: [] });
+        assert.equal(run.find((message) => message.type === 'run-result').exitCode, 42);
+      }
     }
 
     const outputBuild = await dispatch({
