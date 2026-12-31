@@ -336,6 +336,15 @@ test('e2e: release includes the third-party notices and requires them', () => {
   assert.throws(() => createReleaseArtifacts({ repoRoot }), /THIRD_PARTY_NOTICES/);
 });
 
+test('e2e: third-party notices include the bundled UI dependency licenses', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'utf8');
+  for (const name of ['monaco-editor', '@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links']) {
+    const license = fs.readFileSync(path.join(repoRoot, 'node_modules', name, 'LICENSE'), 'utf8').trim();
+    assert.ok(notices.includes(license), `${name} license is missing from THIRD_PARTY_NOTICES`);
+  }
+});
+
 test('e2e: release packaging creates one Chromium-family artifact and target mappings', () => {
   const repoRoot = makeRepoFixture();
   const result = createReleaseArtifacts({ repoRoot });
