@@ -8,9 +8,9 @@
  * shared libc++ module sources, and Clang headers and Preview 1 builtins.
  * Other WASI targets and all llvm-lto runtime libraries are excluded.
  *
- * No mirror has yet been published in kbuffardi/browser.cpp. Until then these
- * upstream release assets are fetched over HTTPS and SHA-256 checked.
- * Hashes establish byte identity, not independent upstream authentication.
+ * The Clang/LLD inputs are fetched from the repository's toolchain-only
+ * release; the SDK inputs remain upstream. All are SHA-256 checked.
+ * Hashes establish byte identity, not independent source provenance.
  * cppstudio-io/wasm-clang-runtime and wasi-sdk declare Apache-2.0; SDK contents
  * include other LLVM/WASI components whose notices still require release review.
  * The macOS SDK is used only as a cross-platform source of Clang resource files;
@@ -23,7 +23,7 @@ const { pipeline } = require('stream/promises');
 const { execFileSync } = require('child_process');
 const { sha256File, validateArtifacts, writeTar } = require('./clang-artifact-utils');
 
-const BASE_URL = 'https://github.com/cppstudio-io/wasm-clang-runtime/releases/download/v0.1.0';
+const BASE_URL = 'https://github.com/kbuffardi/browser.cpp/releases/download/toolchain-wasm-clang-v0.1.0';
 const SDK_URL = 'https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33';
 const INPUTS = [
   { name: 'clang22-noeh', url: `${BASE_URL}/clang22-noeh`, sha256: 'e01346e33b31a3b3359a317450502bd4feb78cd6ca7fed08aca8601f9ff8834d' },

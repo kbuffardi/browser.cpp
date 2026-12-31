@@ -4,12 +4,17 @@
 
 `manifest.json` is the canonical version; `package.json` and both lockfile
 version fields must match. The 0.7.0 toolchain and exception support are still
-being integrated. Do not tag, publish, or claim browser support until every
-gate below passes.
+being integrated. Do not tag or publish an application release, or claim
+browser support, until every gate below passes. The separately approved
+toolchain-only prerelease is not an application release.
 
 Known blockers include an evidenced Chromium minimum, real offline extension
-exception tests, artifact mirror/provenance and license review including
+exception tests, artifact provenance and license review including
 `THIRD_PARTY_NOTICES`, and the manual browser evidence described below.
+The pinned Clang and LLD binaries are available from the
+[toolchain-only mirror](https://github.com/kbuffardi/browser.cpp/releases/tag/toolchain-wasm-clang-v0.1.0);
+their matching hashes establish byte identity, not independently verified
+build provenance. WASI SDK archives remain pinned upstream.
 The standard WASI command startup emits `C++ program terminated` for uncaught
 throws and `noexcept` termination; custom/no-entry builds do not use that
 wrapper. User-installed terminate handlers are honored after the wrapper's
@@ -54,8 +59,8 @@ terminal LTO and termination diagnostics with an in-memory workspace.
 The packaged Chrome and Edge smoke tests also deny network requests through
 a proxy and check HTTP and HTTPS canaries. These automated tests do **not**
 establish OS-level network disconnection or native-folder acceptance.
-Complete that manual offline acceptance, mirror the artifacts,
-and verify the notices before replacing the explicit candidate and release
+Complete that manual offline acceptance and verify the provenance and notices
+before replacing the explicit candidate and release
 workflow blocks. A passing Node test is not a browser pass.
 The version-bump PR workflow uploads a release candidate only after its gates
 pass; forked PRs do not run that workflow.

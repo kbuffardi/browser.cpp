@@ -7,10 +7,21 @@ import { spawnSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const { writeTar, sha256File, validateArtifacts } = require('./clang-artifact-utils');
-const { buildSysroot, writeSelectedSysroot, assertSafeToReplace } = require('./fetch-clang-wasm');
+const { INPUTS, buildSysroot, writeSelectedSysroot, assertSafeToReplace } = require('./fetch-clang-wasm');
 const scratch = path.resolve(process.env.CLANG_ARTIFACT_TEST_DIR || 'scripts', `.artifact-test-${process.pid}`);
 
 test.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+
+test('compiler and linker inputs use the repository toolchain mirror', () => {
+  for (const name of ['clang22-noeh', 'lld22-noeh']) {
+    const input = INPUTS.find((item) => item.name === name);
+    assert.ok(input);
+    assert.equal(input.url, `https://github.com/kbuffardi/browser.cpp/releases/download/toolchain-wasm-clang-v0.1.0/${name}`);
+  }
+  for (const input of INPUTS.filter((item) => item.name.startsWith('wasi-'))) {
+    assert.match(input.url, /^https:\/\/github\.com\/WebAssembly\/wasi-sdk\/releases\//);
+  }
+});
 
 test('normalized archives preserve long USTAR paths and are reproducible', () => {
   const root = path.join(scratch, 'tree');

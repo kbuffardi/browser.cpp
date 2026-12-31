@@ -22,6 +22,9 @@ Toolchain provenance
 Clang and lld artifacts: cppstudio-io/wasm-clang-runtime v0.1.0,
 https://github.com/cppstudio-io/wasm-clang-runtime/tree/v0.1.0
 (tag commit 4e04be62628cf3cc22529c53d6ba58ad14639569).
+Repository mirror: https://github.com/kbuffardi/browser.cpp/releases/tag/toolchain-wasm-clang-v0.1.0
+The mirror hashes match the upstream release assets; this does not independently
+establish that those binaries were built from the tagged upstream source.
 
 Sysroot and LLVM resource files: WebAssembly/wasi-sdk wasi-sdk-33,
 https://github.com/WebAssembly/wasi-sdk/tree/wasi-sdk-33

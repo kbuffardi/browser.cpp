@@ -27,6 +27,7 @@ const {
 } = require('./detect-manifest-version-change.js');
 const { validateAmoCredentials } = require('./firefox-webext.js');
 const { buildTargetManifests } = require('./build-target-manifest.js');
+const { INPUTS } = require('./fetch-clang-wasm.js');
 
 const releaseWorkflowPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -402,6 +403,9 @@ test('e2e: release packaging creates one Chromium-family artifact and target map
 
   const manifest = JSON.parse(fs.readFileSync(result.releaseManifestPath, 'utf8'));
   assert.equal(manifest.version, '1.2.3');
+  for (const name of ['clang22-noeh', 'lld22-noeh']) {
+    assert.equal(INPUTS.find((input) => input.name === name).url, `${manifest.toolchain.baseUrl}/${name}`);
+  }
   assert.deepEqual(
     manifest.artifacts.map((artifact) => artifact.target),
     artifactTargets.map((target) => target.key)
