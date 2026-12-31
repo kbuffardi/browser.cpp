@@ -80,7 +80,9 @@ npm run package:release
 
 For Chrome, check the smoke output includes a real `Extension ID:` rather than
 `<hosted-fallback>`. `release:clean` deletes generated directories; do not run
-it on a workspace containing files you need.
+it on a workspace containing files you need. The packaged smoke commands use
+the existing `dist/` and do not clean it: stale files can change the ZIP hash.
+Use a clean checkout or a freshly cleaned release build for artifact evidence.
 
 ## Manual pre-tag browser evidence
 
