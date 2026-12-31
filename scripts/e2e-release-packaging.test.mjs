@@ -99,6 +99,8 @@ function makeRepoFixture() {
   fs.writeFileSync(path.join(repoRoot, 'dist', 'icons', 'icon16.png'), 'icon', 'utf8');
   fs.writeFileSync(path.join(repoRoot, 'dist-firefox', 'icons', 'icon16.png'), 'icon', 'utf8');
   fs.writeFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'Third-party license notices\n', 'utf8');
+  fs.mkdirSync(path.join(repoRoot, 'node_modules', 'monaco-editor'), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, 'node_modules', 'monaco-editor', 'ThirdPartyNotices.txt'), 'Monaco notices\n', 'utf8');
   return repoRoot;
 }
 
@@ -343,6 +345,17 @@ test('e2e: third-party notices include the bundled UI dependency licenses', () =
     const license = fs.readFileSync(path.join(repoRoot, 'node_modules', name, 'LICENSE'), 'utf8').trim();
     assert.ok(notices.includes(license), `${name} license is missing from THIRD_PARTY_NOTICES`);
   }
+});
+
+test('e2e: release includes and requires Monaco third-party notices', () => {
+  const repoRoot = makeRepoFixture();
+  const result = createReleaseArtifacts({ repoRoot });
+  const notice = result.payloads[0].files.find((file) => file.relPath === 'MONACO_THIRD_PARTY_NOTICES');
+  assert.ok(notice);
+  assert.equal(fs.readFileSync(notice.fullPath, 'utf8'), 'Monaco notices\n');
+
+  fs.unlinkSync(path.join(repoRoot, 'node_modules', 'monaco-editor', 'ThirdPartyNotices.txt'));
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /Monaco third-party notices/);
 });
 
 test('e2e: release packaging creates one Chromium-family artifact and target mappings', () => {

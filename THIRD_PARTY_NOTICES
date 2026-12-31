@@ -1,5 +1,8 @@
 THIRD-PARTY NOTICES
 
+Additional notices for Monaco's bundled components are included in
+MONACO_THIRD_PARTY_NOTICES in the release ZIP.
+
 Toolchain provenance
 ====================
 Clang and lld artifacts: cppstudio-io/wasm-clang-runtime v0.1.0,

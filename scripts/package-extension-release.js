@@ -205,6 +205,10 @@ function createReleaseArtifacts(options = {}) {
   if (!fs.existsSync(noticesPath) || !fs.statSync(noticesPath).isFile()) {
     throw new Error('THIRD_PARTY_NOTICES is required before packaging a release.');
   }
+  const monacoNoticesPath = path.join(repoRoot, 'node_modules', 'monaco-editor', 'ThirdPartyNotices.txt');
+  if (!fs.existsSync(monacoNoticesPath) || !fs.statSync(monacoNoticesPath).isFile()) {
+    throw new Error('Monaco third-party notices are required before packaging a release.');
+  }
 
   fs.mkdirSync(releaseDir, { recursive: true });
   const staleFirefoxArtifact = collectFiles(releaseDir).find((file) =>
@@ -232,9 +236,11 @@ function createReleaseArtifacts(options = {}) {
     if (!payloadCache.has(payloadGroup)) {
       const files = collectFiles(sourceDir).filter(
         (file) => file.relPath !== 'THIRD_PARTY_NOTICES' &&
+          file.relPath !== 'MONACO_THIRD_PARTY_NOTICES' &&
           (payloadGroup !== 'chromium-mv3' || file.relPath !== 'firefox-background.js')
       );
       files.push({ fullPath: noticesPath, relPath: 'THIRD_PARTY_NOTICES' });
+      files.push({ fullPath: monacoNoticesPath, relPath: 'MONACO_THIRD_PARTY_NOTICES' });
       files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
       const zipBuffer = buildZipBuffer(files, options.normalizedDate || NORMALIZED_ZIP_DATE);
       payloadCache.set(payloadGroup, {
