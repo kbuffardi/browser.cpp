@@ -1005,6 +1005,11 @@ int main() {
     `Dragging the terminal header down did not shrink the panel: ${JSON.stringify(shrunkTerminal)}`);
   assert(shrunkTerminal.containerHeight < shrunkTerminal.before.containerHeight,
     `Dragging the terminal header down did not shrink the terminal content: ${JSON.stringify(shrunkTerminal)}`);
+  await waitFor(async () => evaluate(cdp, sessionId, `(() => {
+    const container = document.getElementById('terminal-container');
+    const screen = container?.querySelector('.xterm-screen');
+    return !!screen && screen.getBoundingClientRect().height <= container.clientHeight + 1;
+  })()`), 'terminal grid to fit the resized panel', 5_000);
 
   if (process.env.BROWSER_SMOKE_ONLY === 'terminal-resize') {
     console.log(`Terminal resize drag smoke passed: ${JSON.stringify({ grownTerminal, shrunkTerminal })}`);
