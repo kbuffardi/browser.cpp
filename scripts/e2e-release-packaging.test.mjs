@@ -374,6 +374,13 @@ test('e2e: third-party notices identify Monaco embedded DOMPurify', () => {
   assert.match(notices, /DOMPurify is available under Apache-2\.0 or MPL-2\.0/);
 });
 
+test('e2e: third-party notices attribute Monaco bundled icon font', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'utf8');
+  assert.match(notices, /Codicons icon font, Copyright Microsoft Corporation and contributors/);
+  assert.match(notices, /https:\/\/creativecommons\.org\/licenses\/by\/4\.0\//);
+});
+
 test('e2e: release includes and requires Monaco third-party notices', () => {
   const repoRoot = makeRepoFixture();
   const result = createReleaseArtifacts({ repoRoot });

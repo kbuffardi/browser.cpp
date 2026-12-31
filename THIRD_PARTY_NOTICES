@@ -10,6 +10,13 @@ DOMPurify is available under Apache-2.0 or MPL-2.0; this distribution uses
 the Apache-2.0 option, reproduced below. Monaco's embedded copy differs
 from the upstream npm distribution.
 
+Codicons icon font, Copyright Microsoft Corporation and contributors:
+https://github.com/microsoft/vscode-codicons
+Licensed under Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/
+The font bundled by Monaco matches the VS Code 1.87.0 font and is
+redistributed here without modification.
+
 Toolchain provenance
 ====================
 Clang and lld artifacts: cppstudio-io/wasm-clang-runtime v0.1.0,
