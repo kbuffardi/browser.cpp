@@ -242,12 +242,12 @@ the active file. **Compile & Run** runs the actual built artifact (honouring a
 
 ## Browser compatibility and releases
 
-The 0.7.0 release targets desktop Chrome, Edge, Brave, and Chromium. The
-manifest requires Chromium 137 or later: exception fixtures fail in Chrome 136
+The current release targets desktop Chrome, Edge, Brave, and Chromium. The
+manifest requires **Chromium 137** or later: exception fixtures fail in Chrome 136
 and pass in Chrome 137. A packaged extension smoke also passed in Chrome 137;
 the manual release acceptance remains outstanding.
 
-Firefox is unsupported for 0.7.0. Existing Firefox source remains for migration
+Firefox is unsupported. Existing Firefox source remains for migration
 and future removal work; no Firefox release artifact or signing is planned.
 
 Full parity requires:
@@ -471,31 +471,6 @@ Store compatibility plus Brave-specific validation.
 3. Verify the packaged artifact can be loaded in Chromium and passes the manual
    QA checklist below.
 
-There is no official Chromium extension store in this workflow; Chromium is a
-manual/GitHub-distributed channel.
-
-#### Firefox (deprecated)
-
-Firefox deployment is suspended. Do not publish to AMO, configure AMO signing
-secrets for normal releases, or distribute a Firefox XPI. If migration or
-removal work requires a compatibility check, use a separately prepared local
-Firefox build; it is not a release gate.
-
-### Manual release QA checklist
-
-Perform these checks in Chrome, Edge, Brave, and Chromium before publishing:
-
-1. Open a local folder.
-2. Create a new source file.
-3. Save and Save As.
-4. Compile a multi-file project.
-5. Run a program that reads stdin.
-6. Write an output file with `std::ofstream`.
-7. Close and reopen the browser, then restore the previous workspace.
-8. With networking blocked, compile and run cross-file and standard-library
-   exception cases with and without `-flto`, and verify stdout, diagnostics,
-   exit status, stdin and workspace write-back.
-
 ---
 
 ## Known limitations
@@ -509,13 +484,14 @@ Perform these checks in Chrome, Edge, Brave, and Chromium before publishing:
 - **Memory Debug Mode scope**: UBSan and hardened libc++ catch supported
   undefined behavior and standard-library precondition violations, but do not
   provide ASan-style heap, use-after-free, or comprehensive pointer checking.
-- **C++ exceptions**: 0.7.0 exception support is under integration and is not
-  release-validated. Do not rely on it until the release matrix passes.
+- **C++ exceptions**: exception support has been added as of v0.7 but is not necessarily
+  identical to native 
 - **Execution time**: Long-running programs may trigger the browser's "unresponsive
   script" dialog.  The compiler runs in a dedicated Web Worker to avoid blocking
   the UI.
 - **Browser scope**: Chrome, Edge, Brave, and Chromium are targets subject to
-  release validation; Firefox and Safari are outside the 0.7.0 release target.
+  release validation; other chromium-based browsers *should* work but are not tested.
+  Firefox and Safari are not currently supported. 
 - **Managed browsers**: Enterprise policies that block File System Access prompts
   prevent full local workspace read/write support.
 
