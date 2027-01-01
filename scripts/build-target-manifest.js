@@ -55,27 +55,28 @@ function buildTargetManifests(options = {}) {
   const distDir = options.distDir || path.join(repoRoot, 'dist');
   const firefoxDistDir = options.firefoxDistDir || path.join(repoRoot, 'dist-firefox');
   const sourceManifestPath = path.join(repoRoot, 'manifest.json');
-  const firefoxOverlayPath = path.join(repoRoot, 'manifest.firefox.json');
 
   if (!fs.existsSync(distDir)) {
     throw new Error('dist/ is missing. Run `npm run build:webpack` before generating target manifests.');
   }
 
   const sourceManifest = readJson(sourceManifestPath);
-  const firefoxOverlay = readJson(firefoxOverlayPath);
   const chromiumManifest = createChromiumManifest(sourceManifest);
-  const firefoxManifest = createFirefoxManifest(sourceManifest, firefoxOverlay);
-
   writeJson(path.join(distDir, 'manifest.json'), chromiumManifest);
 
-  fs.rmSync(firefoxDistDir, {
-    recursive: true,
-    force: true,
-    maxRetries: 3,
-    retryDelay: 200,
-  });
-  fs.cpSync(distDir, firefoxDistDir, { recursive: true });
-  writeJson(path.join(firefoxDistDir, 'manifest.json'), firefoxManifest);
+  let firefoxManifest = null;
+  if (options.includeFirefox) {
+    const firefoxOverlay = readJson(path.join(repoRoot, 'manifest.firefox.json'));
+    firefoxManifest = createFirefoxManifest(sourceManifest, firefoxOverlay);
+    fs.rmSync(firefoxDistDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 200,
+    });
+    fs.cpSync(distDir, firefoxDistDir, { recursive: true });
+    writeJson(path.join(firefoxDistDir, 'manifest.json'), firefoxManifest);
+  }
 
   return {
     distDir,
@@ -88,7 +89,6 @@ function buildTargetManifests(options = {}) {
 function main() {
   const result = buildTargetManifests();
   console.log(`Wrote ${path.relative(process.cwd(), path.join(result.distDir, 'manifest.json'))}`);
-  console.log(`Wrote ${path.relative(process.cwd(), path.join(result.firefoxDistDir, 'manifest.json'))}`);
 }
 
 if (require.main === module) {

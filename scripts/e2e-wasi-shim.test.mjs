@@ -102,6 +102,14 @@ test('e2e: wasi shim exposes callable fd_fdstat_set_flags', () => {
   assert.equal(typeof runtime.wasi.fd_fdstat_set_flags, 'function');
 });
 
+test('e2e: wasi exit preserves zero status and resets between runs', () => {
+  const { runtime } = makeRuntime();
+  assert.throws(() => runtime.wasi.proc_exit(0), WebAssembly.RuntimeError);
+  assert.equal(runtime.getExitCode(), 0);
+  runtime.initRunVfs();
+  assert.equal(runtime.getExitCode(), null);
+});
+
 test('e2e: wasi shim rejects fd_fdstat_set_flags on invalid descriptors', () => {
   const { runtime } = makeRuntime();
   assert.equal(runtime.wasi.fd_fdstat_set_flags(99, 0), 8);

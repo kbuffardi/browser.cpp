@@ -147,12 +147,23 @@ export function createEditor(container, { theme = 'browser-cpp-dark' } = {}) {
     automaticLayout: true, // resize with container
   });
 
+  // Monaco applies selectionForeground itself only for high-contrast themes.
+  const selectionDecorations = _editor.createDecorationsCollection();
+  const updateSelectionForeground = () => {
+    selectionDecorations.set((_editor.getSelections() || [])
+      .filter((selection) => !selection.isEmpty())
+      .map((range) => ({ range, options: { inlineClassName: 'inline-selected-text' } })));
+  };
+  _editor.onDidChangeCursorSelection(updateSelectionForeground);
+  _editor.onDidChangeModel(updateSelectionForeground);
+
   _editor.updateOptions({
     bracketPairColorization: { enabled: !isMonochromeTheme(theme) },
     guides: { bracketPairs: !isMonochromeTheme(theme), indentation: true },
   });
 
   if (new URLSearchParams(globalThis.location?.search || '').has('smoke-test')) {
+    container.__browserCppReadEditorText = () => _editor.getValue();
     container.__browserCppPrepareSelectionColorRead = () => {
       return true;
     };
@@ -166,24 +177,36 @@ export function createEditor(container, { theme = 'browser-cpp-dark' } = {}) {
       };
       const originalValue = _editor.getValue();
       const originalSelections = _editor.getSelections();
-      _editor.setValue('theme color probe');
-      _editor.setSelection(new monaco.Range(1, 1, 1, 6));
-      _editor.focus();
-      _editor.render(true);
-      const selected = editorNode.querySelector('.view-overlays .selected-text');
-      const selectedText = editorNode.querySelector('.view-lines .view-line span');
-      if (!selected || !selectedText) return null;
-      const background = toHex(getComputedStyle(selected).backgroundColor);
-      const foreground = toHex(getComputedStyle(selectedText).color);
-      editorNode.querySelector('textarea.inputarea')?.blur();
-      _editor.render(true);
-      const inactiveSelected = editorNode.querySelector('.view-overlays .selected-text');
-      if (!inactiveSelected) return null;
-      const inactiveBackground = toHex(getComputedStyle(inactiveSelected).backgroundColor);
-      _editor.setValue(originalValue);
-      if (originalSelections?.length) _editor.setSelections(originalSelections);
-      _editor.render(true);
-      return { background, foreground, inactiveBackground };
+      const originalFocus = document.activeElement;
+      try {
+        _editor.setValue('alpha beta gamma');
+        _editor.setSelections([new monaco.Selection(1, 1, 1, 6), new monaco.Selection(1, 12, 1, 17)]);
+        _editor.focus();
+        _editor.render(true);
+        const selected = editorNode.querySelector('.view-overlays .selected-text');
+        const spans = [...editorNode.querySelectorAll('.view-lines .view-line span')]
+          .filter((element) => element.childElementCount === 0);
+        const selectedText = ['alpha', 'gamma'].map((text) => spans.find((element) => element.textContent.includes(text)));
+        const unselectedText = spans.find((element) => element.textContent.includes('beta'));
+        if (!selected || !unselectedText || selectedText.some((element) => !element)) return null;
+        const background = toHex(getComputedStyle(selected).backgroundColor);
+        const foregrounds = selectedText.map((element) => toHex(getComputedStyle(element).color));
+        const unselectedStyled = unselectedText.classList.contains('inline-selected-text');
+        editorNode.querySelector('textarea.inputarea')?.blur();
+        _editor.render(true);
+        const inactiveSelected = editorNode.querySelector('.view-overlays .selected-text');
+        if (!inactiveSelected) return null;
+        const inactiveBackground = toHex(getComputedStyle(inactiveSelected).backgroundColor);
+        _editor.setPosition({ lineNumber: 1, column: 1 });
+        _editor.render(true);
+        const cleared = !editorNode.querySelector('.view-lines .inline-selected-text');
+        return { background, foreground: foregrounds[0], foregrounds, inactiveBackground, unselectedStyled, cleared };
+      } finally {
+        _editor.setValue(originalValue);
+        if (originalSelections?.length) _editor.setSelections(originalSelections);
+        originalFocus?.focus?.();
+        _editor.render(true);
+      }
     };
   }
 

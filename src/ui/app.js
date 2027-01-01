@@ -324,6 +324,7 @@ function initTerminalResizer() {
     const onMouseMove = (moveEvent) => {
       const nextHeight = clamp(startHeight - (moveEvent.clientY - startY), minTerminalHeight, maxHeight);
       panel.style.height = `${nextHeight}px`;
+      terminalAPI.fitTerminal();
     };
 
     const onMouseUp = () => {

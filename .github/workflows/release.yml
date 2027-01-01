@@ -8,9 +8,6 @@ on:
         required: false
         default: false
         type: boolean
-  push:
-    branches:
-      - main
 
 jobs:
   prepare-release:
@@ -104,6 +101,50 @@ jobs:
 
       - name: Run end-to-end tests
         run: npm run test:e2e
+
+      - name: Run compiler and exception tests
+        run: npm run test:e2e:compiler
+
+      - name: Install Chrome for Testing
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+
+      - name: Install Microsoft Edge
+        id: edge
+        uses: browser-actions/setup-edge@v1
+
+      - name: Configure browser sandbox
+        run: bash scripts/configure-ci-browser-sandbox.sh
+
+      - name: Test Chrome extension
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: |
+          set -o pipefail
+          npm run test:browser:chrome:extension | tee chrome-smoke.log
+          grep -Eq '^Extension ID: [a-p]{32}$' chrome-smoke.log
+
+      - name: Test Edge extension
+        env:
+          EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: |
+          set -o pipefail
+          npm run test:browser:edge:extension | tee edge-smoke.log
+          grep -Eq '^Extension ID: [a-p]{32}$' edge-smoke.log
+
+      - name: Test packaged Chrome extension behind deny proxy
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:chrome:offline
+
+      - name: Test packaged Edge extension behind deny proxy
+        env:
+          EDGE_PATH: ${{ steps.edge.outputs.edge-path }}
+          BROWSER_SMOKE_HEADLESS: '1'
+        run: npm run test:browser:edge:offline
 
       - name: Package release artifacts
         run: npm run package:release

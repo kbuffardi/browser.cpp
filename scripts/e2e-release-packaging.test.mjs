@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { browserFeatureArgs } from './browser-smoke-options.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -26,6 +27,22 @@ const {
   detectManifestVersionChange,
 } = require('./detect-manifest-version-change.js');
 const { validateAmoCredentials } = require('./firefox-webext.js');
+const { buildTargetManifests } = require('./build-target-manifest.js');
+const { INPUTS } = require('./fetch-clang-wasm.js');
+
+test('e2e: Brave smoke picker opt-in is explicit and limited to Brave', () => {
+  assert.deepEqual(browserFeatureArgs('brave', {}), []);
+  assert.deepEqual(browserFeatureArgs('brave', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '0' }), []);
+  assert.deepEqual(
+    browserFeatureArgs('brave', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '1' }),
+    ['--enable-features=FileSystemAccessAPI']
+  );
+  assert.deepEqual(
+    browserFeatureArgs('chrome', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '1' }),
+    []
+  );
+  assert.deepEqual(browserFeatureArgs('edge', { BROWSER_SMOKE_BRAVE_FILE_SYSTEM_ACCESS: '1' }), []);
+});
 
 const releaseWorkflowPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -97,6 +114,9 @@ function makeRepoFixture() {
   fs.mkdirSync(path.join(repoRoot, 'dist-firefox', 'icons'), { recursive: true });
   fs.writeFileSync(path.join(repoRoot, 'dist', 'icons', 'icon16.png'), 'icon', 'utf8');
   fs.writeFileSync(path.join(repoRoot, 'dist-firefox', 'icons', 'icon16.png'), 'icon', 'utf8');
+  fs.writeFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'Third-party license notices\n', 'utf8');
+  fs.mkdirSync(path.join(repoRoot, 'node_modules', 'monaco-editor'), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, 'node_modules', 'monaco-editor', 'ThirdPartyNotices.txt'), 'Monaco notices\n', 'utf8');
   return repoRoot;
 }
 
@@ -146,7 +166,57 @@ test('e2e: deprecated Firefox is excluded from automated release workflows', () 
   assert.doesNotMatch(releaseWorkflow, /AMO_JWT_|sign:firefox|test:browser:firefox/);
   assert.doesNotMatch(releaseCandidateWorkflow, /test:browser:firefox/);
   assert.match(ciWorkflow, /on:\n {2}workflow_dispatch:/);
-  assert.doesNotMatch(ciWorkflow, /pull_request:|test:browser:firefox/);
+  assert.match(ciWorkflow, / {2}pull_request:/);
+  assert.doesNotMatch(ciWorkflow, /test:browser:firefox/);
+});
+
+test('e2e: release workflows package after automated checks without manual evidence gates', () => {
+  const releaseWorkflow = fs.readFileSync(releaseWorkflowPath, 'utf8');
+  const candidateWorkflow = fs.readFileSync(releaseCandidateWorkflowPath, 'utf8');
+  for (const workflow of [releaseWorkflow, candidateWorkflow]) {
+    assert.doesNotMatch(workflow, /Block release(?: candidate)? pending exception readiness/);
+    assert.match(workflow, /run: npm run test:browser:chrome:offline/);
+    assert.match(workflow, /run: npm run test:browser:edge:offline/);
+    assert.match(workflow, /run: npm run package:release/);
+  }
+  assert.doesNotMatch(releaseWorkflow, /tested_commit|tested_artifact_sha256|brave_evidence|chromium_evidence/);
+  assert.match(releaseWorkflow, /gh release (?:upload|create)/);
+  assert.match(candidateWorkflow, /uses: actions\/upload-artifact@v4/);
+});
+
+test('e2e: Ubuntu browser smoke gates retain sandboxing and require real extensions', () => {
+  const sandboxScriptPath = path.join(path.dirname(ciWorkflowPath), '..', '..', 'scripts', 'configure-ci-browser-sandbox.sh');
+  const sandboxScript = fs.readFileSync(sandboxScriptPath, 'utf8');
+  assert.match(sandboxScript, /RUNNER_ENVIRONMENT.*github-hosted/);
+  assert.match(sandboxScript, /\/opt\/hostedtoolcache\/setup-chrome\/chrome\/stable\/x64\/chrome/);
+  assert.match(sandboxScript, /\/opt\/hostedtoolcache\/msedge\/stable\/x64\/msedge/);
+  assert.match(sandboxScript, /userns,/);
+  assert.match(sandboxScript, /apparmor_parser/);
+  const { spawnSync } = require('node:child_process');
+  const localRun = spawnSync('bash', [sandboxScriptPath], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_ACTIONS: '', RUNNER_ENVIRONMENT: '', RUNNER_OS: '' },
+  });
+  assert.notEqual(localRun.status, 0);
+  assert.match(localRun.stderr, /restricted to GitHub-hosted Linux runners/);
+  for (const workflowPath of [ciWorkflowPath, releaseCandidateWorkflowPath, releaseWorkflowPath]) {
+    const workflow = fs.readFileSync(workflowPath, 'utf8');
+    assert.match(workflow, /run: bash scripts\/configure-ci-browser-sandbox\.sh/);
+    for (const browser of ['Chrome', 'Edge']) {
+      const step = workflow.match(new RegExp(`- name: Test ${browser} extension\\n([\\s\\S]*?)(?=\\n      - name:|$)`));
+      assert.ok(step, `${workflowPath} lacks the ${browser} smoke gate`);
+      assert.doesNotMatch(step[1], /CHROME_DEVEL_SANDBOX/);
+      assert.match(step[1], /Extension ID: \[a-p\]\{32\}/);
+      assert.doesNotMatch(step[1], /--no-sandbox/);
+
+      const packaged = workflow.match(new RegExp(
+        `- name: Test packaged ${browser} extension behind deny proxy\\n([\\s\\S]*?)(?=\\n      - name:|$)`
+      ));
+      assert.ok(packaged, `${workflowPath} lacks the packaged ${browser} gate`);
+      assert.match(packaged[1], new RegExp(`npm run test:browser:${browser.toLowerCase()}:offline`));
+      assert.doesNotMatch(packaged[1], /continue-on-error|--no-sandbox/);
+    }
+  }
 });
 
 test('e2e: release version sync fails on source manifest mismatch', () => {
@@ -250,6 +320,108 @@ test('e2e: release packaging removes stale Firefox ZIP artifacts', () => {
   );
 });
 
+test('e2e: standard target build does not produce a Firefox directory', () => {
+  const repoRoot = makeRepoFixture();
+  fs.rmSync(path.join(repoRoot, 'dist-firefox'), { recursive: true });
+
+  buildTargetManifests({ repoRoot });
+
+  assert.equal(fs.existsSync(path.join(repoRoot, 'dist', 'manifest.json')), true);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'dist-firefox')), false);
+});
+
+test('e2e: stale Firefox build does not prevent Chromium packaging', () => {
+  const repoRoot = makeRepoFixture();
+  writeJson(path.join(repoRoot, 'dist-firefox', 'manifest.json'), { version: '0.1.0' });
+
+  assert.doesNotThrow(() => createReleaseArtifacts({ repoRoot }));
+});
+
+test('e2e: packaging refuses to leave a stale Firefox XPI for release upload', () => {
+  const repoRoot = makeRepoFixture();
+  const staleXpi = path.join(repoRoot, 'release', 'firefox-unlisted', 'old.xpi');
+  fs.mkdirSync(path.dirname(staleXpi), { recursive: true });
+  fs.writeFileSync(staleXpi, 'stale signed artifact');
+
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /Firefox.*\.xpi/i);
+  assert.equal(fs.existsSync(staleXpi), true);
+});
+
+test('e2e: packaging refuses a nested Firefox ZIP for release upload', () => {
+  const repoRoot = makeRepoFixture();
+  const staleZip = path.join(repoRoot, 'release', 'firefox-listed', 'old.zip');
+  fs.mkdirSync(path.dirname(staleZip), { recursive: true });
+  fs.writeFileSync(staleZip, 'stale Firefox package');
+
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /Firefox.*\.zip/i);
+  assert.equal(fs.existsSync(staleZip), true);
+});
+
+test('e2e: Chromium release payload excludes Firefox background bundle', () => {
+  const repoRoot = makeRepoFixture();
+  fs.writeFileSync(path.join(repoRoot, 'dist', 'firefox-background.js'), 'firefox');
+
+  const result = createReleaseArtifacts({ repoRoot });
+
+  assert.equal(result.payloads[0].files.some((file) => file.relPath === 'firefox-background.js'), false);
+});
+
+test('e2e: release payload excludes Finder metadata', () => {
+  const repoRoot = makeRepoFixture();
+  fs.writeFileSync(path.join(repoRoot, 'dist', '.DS_Store'), 'metadata');
+  fs.writeFileSync(path.join(repoRoot, 'dist', 'icons', '.DS_Store'), 'metadata');
+
+  const result = createReleaseArtifacts({ repoRoot });
+
+  assert.equal(result.payloads[0].files.some((file) => path.posix.basename(file.relPath) === '.DS_Store'), false);
+});
+
+test('e2e: release includes the third-party notices and requires them', () => {
+  const repoRoot = makeRepoFixture();
+  const result = createReleaseArtifacts({ repoRoot });
+  assert.ok(result.payloads[0].files.some((file) => file.relPath === 'THIRD_PARTY_NOTICES'));
+
+  fs.unlinkSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'));
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /THIRD_PARTY_NOTICES/);
+});
+
+test('e2e: third-party notices include the bundled UI dependency licenses', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'utf8');
+  for (const name of ['monaco-editor', '@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links']) {
+    const license = fs.readFileSync(path.join(repoRoot, 'node_modules', name, 'LICENSE'), 'utf8').trim();
+    assert.ok(notices.includes(license), `${name} license is missing from THIRD_PARTY_NOTICES`);
+  }
+});
+
+test('e2e: third-party notices identify Monaco embedded DOMPurify', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const embedded = fs.readFileSync(path.join(repoRoot, 'node_modules', 'monaco-editor',
+    'esm', 'vs', 'base', 'browser', 'dompurify', 'dompurify.js'), 'utf8');
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'utf8');
+  assert.match(embedded, /DOMPurify 3\.0\.5/);
+  assert.match(notices, /DOMPurify 3\.0\.5[\s\S]*Copyright 2023 Dr\.-Ing\. Mario Heiderich, Cure53/);
+  assert.match(notices, /DOMPurify is available under Apache-2\.0 or MPL-2\.0/);
+});
+
+test('e2e: third-party notices attribute Monaco bundled icon font', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES'), 'utf8');
+  assert.match(notices, /Codicons icon font, Copyright Microsoft Corporation and contributors/);
+  assert.match(notices, /https:\/\/creativecommons\.org\/licenses\/by\/4\.0\//);
+});
+
+test('e2e: release includes and requires Monaco third-party notices', () => {
+  const repoRoot = makeRepoFixture();
+  const result = createReleaseArtifacts({ repoRoot });
+  const notice = result.payloads[0].files.find((file) => file.relPath === 'MONACO_THIRD_PARTY_NOTICES');
+  assert.ok(notice);
+  assert.equal(fs.readFileSync(notice.fullPath, 'utf8'), 'Monaco notices\n');
+
+  fs.unlinkSync(path.join(repoRoot, 'node_modules', 'monaco-editor', 'ThirdPartyNotices.txt'));
+  assert.throws(() => createReleaseArtifacts({ repoRoot }), /Monaco third-party notices/);
+});
+
 test('e2e: release packaging creates one Chromium-family artifact and target mappings', () => {
   const repoRoot = makeRepoFixture();
   const result = createReleaseArtifacts({ repoRoot });
@@ -260,6 +432,9 @@ test('e2e: release packaging creates one Chromium-family artifact and target map
 
   const manifest = JSON.parse(fs.readFileSync(result.releaseManifestPath, 'utf8'));
   assert.equal(manifest.version, '1.2.3');
+  for (const name of ['clang22-noeh', 'lld22-noeh']) {
+    assert.equal(INPUTS.find((input) => input.name === name).url, `${manifest.toolchain.baseUrl}/${name}`);
+  }
   assert.deepEqual(
     manifest.artifacts.map((artifact) => artifact.target),
     artifactTargets.map((target) => target.key)

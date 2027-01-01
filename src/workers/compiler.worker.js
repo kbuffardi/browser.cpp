@@ -1,8 +1,8 @@
 /**
  * src/workers/compiler.worker.js
  *
- * Web Worker that hosts the Emscripten-compiled Clang + LLD WASM binaries
- * (from the browsercc package).  It exposes a simple message-passing API
+ * Web Worker that hosts the WASI Clang + LLD WASM binaries.
+ * It exposes a simple message-passing API
  * consumed by toolbar.js:
  *
  *  Inbound messages (from main thread):
@@ -39,14 +39,12 @@
  *   2. Fresh Clang instance per source – run `clang++ -cc1 …` → one object each
  *   3. Fresh LLD  instance   – run `wasm-ld …` to link all objects into a binary
  *
- * A fresh instance is required for each step because the binaries are built
- * with `-s EXIT_RUNTIME`, which tears down the Emscripten runtime after
- * callMain() returns and makes the instance unusable for a second call.
+ * The compiler host creates a fresh WASI instance for each tool invocation.
  */
 
 'use strict';
 
-import { parseCompilePlan } from './compile-plan.mjs';
+import { compileWithWasi } from './compiler-host.mjs';
 import { parseDiagnostics } from '../ui/diagnostics.mjs';
 import { createWasiRuntime } from './wasi-shim.mjs';
 import {
@@ -68,17 +66,8 @@ import {
 /** @type {'unloaded'|'loading'|'ready'|'error'} */
 let compilerState = 'unloaded';
 
-/**
- * Factory function for the Clang Emscripten module (set after importScripts).
- * @type {Function|null}
- */
-let clangFactory = null;
-
-/**
- * Factory function for the LLD Emscripten module (set after importScripts).
- * @type {Function|null}
- */
-let lldFactory = null;
+let clangModule = null;
+let lldModule = null;
 
 /**
  * Contents of sysroot.tar (C/C++ stdlib headers + libraries), cached once.
@@ -113,237 +102,55 @@ function workerRelativeUrl(file) {
 
 // ── Compiler loader ──────────────────────────────────────────────────────────
 
-/**
- * Load both Emscripten module factories (Clang + LLD) and fetch the sysroot.
- * This does NOT instantiate any module; fresh instances are created per compile.
- * Expects dist/clang/{clang.js,clang.wasm,lld.js,lld.wasm,sysroot.tar}.
- * Run  npm run fetch-clang  once to download those files.
- */
 async function loadCompiler() {
   if (compilerState === 'ready') return true;
-  if (compilerState === 'loading') return false; // already in progress
+  if (compilerState === 'loading') return false;
 
   compilerState = 'loading';
   send({ type: 'compiler-loading', progress: 0 });
-
-  // Probe that all required runtime files are present
-  const requiredFiles = ['clang/clang.wasm', 'clang/lld.wasm', 'clang/sysroot.tar'];
-  for (const rel of requiredFiles) {
-    const url = workerRelativeUrl(rel);
-    try {
-    const probe = await fetch(url, { method: 'HEAD' });
-    if (!probe.ok) {
-      throw new Error(
-        `${rel} not found (HTTP ${probe.status}) at ${url}.\n` +
-        'Run:  npm run fetch-clang  then rebuild the extension.'
-      );
-    }
-    } catch (err) {
-    compilerState = 'error';
-    send({ type: 'compiler-error', message: err.message });
-    return false;
-    }
-  }
-
-  send({ type: 'compiler-loading', progress: 10 });
-
-  // Load the Emscripten JS glue for both Clang and LLD via importScripts().
-  // fetch-clang-wasm.js patches both files so they set self.createClangModule
-  // and self.createLLDModule (respectively) instead of using ES6 export syntax.
   try {
-    importScripts(
-    workerRelativeUrl('clang/clang.js'),
-    workerRelativeUrl('clang/lld.js'),
-    );
+    const exceptionHandlingProbe = Uint8Array.from([
+      0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0,
+      10, 8, 1, 6, 0, 31, 64, 0, 11, 11,
+    ]);
+    if (!WebAssembly.validate(exceptionHandlingProbe)) {
+      compilerState = 'error';
+      send({
+        type: 'compiler-error',
+        message: 'Unsupported WebAssembly exception handling in this browser. Upgrade Chromium or use a compatible browser.',
+      });
+      return false;
+    }
+    const fetchBytes = async (name) => {
+      const response = await fetch(workerRelativeUrl(`clang/${name}`));
+      if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
+      return response.arrayBuffer();
+    };
+    const [clangBytes, lldBytes, archive] = await Promise.all([
+      fetchBytes('clang.wasm'), fetchBytes('lld.wasm'), fetchBytes('sysroot.tar'),
+    ]);
+    send({ type: 'compiler-loading', progress: 50 });
+    [clangModule, lldModule] = await Promise.all([
+      WebAssembly.compile(clangBytes), WebAssembly.compile(lldBytes),
+    ]);
+    sysrootBuffer = archive;
   } catch (err) {
     compilerState = 'error';
     send({
-    type: 'compiler-error',
-    message:
-      `Failed to load compiler scripts: ${err.message}\n` +
-      'Run:  npm run fetch-clang  then reload the extension.',
+      type: 'compiler-error',
+      message: `Failed to load compiler: ${err.message}\nRun: npm run fetch-clang, then rebuild the extension.`,
     });
     return false;
   }
-
-  send({ type: 'compiler-loading', progress: 30 });
-
-  // Resolve factory functions injected by the patched scripts
-  clangFactory = typeof self['createClangModule'] === 'function' ? self['createClangModule'] : null;
-  lldFactory   = typeof self['createLLDModule']   === 'function' ? self['createLLDModule']   : null;
-
-  if (!clangFactory || !lldFactory) {
-    compilerState = 'error';
-    send({
-    type: 'compiler-error',
-    message:
-      'Compiler factory functions not found after loading clang.js / lld.js.\n' +
-      'Re-run:  npm run fetch-clang  then  npm run build',
-    });
-    return false;
-  }
-
-  send({ type: 'compiler-loading', progress: 40 });
-
-  // Fetch the sysroot (C/C++ standard library headers + libraries, ~29 MB).
-  // Cached as an ArrayBuffer and extracted into each fresh module's virtual FS
-  // at compile time.
-  const sysrootUrl = workerRelativeUrl('clang/sysroot.tar');
-  try {
-    const resp = await fetch(sysrootUrl);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    sysrootBuffer = await resp.arrayBuffer();
-  } catch (err) {
-    compilerState = 'error';
-    send({ type: 'compiler-error', message: `Failed to load sysroot.tar: ${err.message}` });
-    return false;
-  }
-
   compilerState = 'ready';
   send({ type: 'compiler-loading', progress: 100 });
   send({ type: 'compiler-ready', capabilities: { jspi: supportsJspi() } });
   return true;
 }
 
-// ── TAR / sysroot utilities ───────────────────────────────────────────────────
-
-/**
- * Yield every file entry in a POSIX ustar/GNU tar archive.
- * Ported from browsercc/index.ts (BertalanD/browsercc, MIT licence).
- *
- * @param {ArrayBuffer} buffer
- * @yields {{ name: string, content: Uint8Array }}
- */
-function* tarContents(buffer) {
-  const data = new Uint8Array(buffer);
-  const dec  = new TextDecoder('utf-8');
-  let offset = 0;
-
-  while (offset + 512 <= data.length) {
-    const header = data.slice(offset, offset + 512);
-    const name   = dec.decode(header.slice(0, 100)).replace(/\0.*$/, '');
-    if (!name) break; // two empty blocks signal end of archive
-
-    const sizeStr = dec.decode(header.slice(124, 136)).replace(/\0.*$/, '').trim();
-    const size    = parseInt(sizeStr, 8) || 0;
-
-    const content = data.slice(offset + 512, offset + 512 + size);
-    yield { name, content };
-
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-}
-
-/**
- * Extract the sysroot archive into an Emscripten module's virtual filesystem.
- * Ported from browsercc/index.ts.
- *
- * @param {object}      module    – Emscripten module instance
- * @param {ArrayBuffer} tarBuffer – contents of sysroot.tar
- */
-function setUpSysroot(module, tarBuffer) {
-  for (const { name, content } of tarContents(tarBuffer)) {
-    if (name.endsWith('/')) continue; // directory entry – skip
-    const dir = name.split('/').slice(0, -1).join('/');
-    if (dir && !module.FS.analyzePath(dir).exists) {
-    module.FS.mkdirTree(dir);
-    }
-    module.FS.writeFile(name, content);
-  }
-}
-
-// ── callMain helper ───────────────────────────────────────────────────────────
-
-/**
- * Invoke callMain and normalise the result.
- * Emscripten throws ExitStatus when the program calls exit(); we catch it and
- * return the numeric code so callers don't have to special-case it.
- *
- * @param {object}   module
- * @param {string[]} args
- * @returns {number} exit code
- */
-function callMainSafe(module, args) {
-  try {
-    return module.callMain(args);
-  } catch (e) {
-    if (e && e.name === 'ExitStatus') return e.status;
-    throw e;
-  }
-}
-
-// ── Compiler invocation discovery ─────────────────────────────────────────────
-
-/**
- * Ask the Clang driver for the full multi-translation-unit build plan, without
- * actually compiling anything.  Uses the `-###` flag which prints every `-cc1`
- * and `wasm-ld` subcommand to stderr and exits 0.
- *
- * @param {string[]} sources – workspace-relative source paths (one per TU)
- * @param {Array<{path:string, content:string|Uint8Array}>} files – overlay
- * @param {string[]} flags   – user flags (e.g. ['-std=c++20', '-Wall'])
- * @param {string|null} outputName – optional `-o` artifact name
- * @returns {ReturnType<typeof parseCompilePlan>}
- */
-async function getCompilePlan(sources, files, flags, outputName) {
-  let stderr = '';
-  const clang = await clangFactory({
-    thisProgram: 'clang++',
-    locateFile:  (f) => workerRelativeUrl(`clang/${f}`),
-    print:    () => {},
-    printErr: (s) => { stderr += s + '\n'; },
-  });
-
-  // Mount the project overlay so the driver can see every input source.
-  populateCompileFs(clang.FS, files);
-
-  // Minimal stub sysroot so the driver can resolve library/include paths
-  clang.FS.mkdirTree('/lib/wasm32-wasi');
-  clang.FS.mkdirTree('/include/c++/v1');
-  clang.FS.writeFile('/lib/wasm32-wasi/crt1-command.o', new Uint8Array(0));
-  clang.FS.writeFile('/lib/wasm32-wasi/crt1-reactor.o', new Uint8Array(0));
-
-  const driverArgs = [...sources, ...flags];
-  if (outputName) driverArgs.push('-o', outputName);
-  driverArgs.push('-###');
-
-  const ret = callMainSafe(clang, driverArgs);
-  if (ret !== 0) {
-    throw new Error(`Clang driver failed (exit ${ret}):\n${stderr}`);
-  }
-
-  return parseCompilePlan(stderr);
-}
-
 function normalizeCompilePath(path) {
   const value = String(path || 'input.cpp').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
   return value || 'input.cpp';
-}
-
-function writeCompileFile(moduleFs, path, content) {
-  const normalized = normalizeCompilePath(path);
-  const lastSlash = normalized.lastIndexOf('/');
-  if (lastSlash > 0) {
-    moduleFs.mkdirTree(normalized.slice(0, lastSlash));
-  }
-  moduleFs.writeFile(normalized, content);
-}
-
-/** Ensure the parent directory of an (absolute or relative) FS path exists. */
-function ensureParentDir(moduleFs, path) {
-  const value = String(path || '');
-  const lastSlash = value.lastIndexOf('/');
-  if (lastSlash > 0) {
-    try { moduleFs.mkdirTree(value.slice(0, lastSlash)); } catch (_) { /* exists */ }
-  }
-}
-
-/** Write every overlay file ({path, content}) into a module's virtual FS. */
-function populateCompileFs(moduleFs, files) {
-  for (const file of (files || [])) {
-    if (!file?.path || file.content == null) continue;
-    writeCompileFile(moduleFs, file.path, file.content);
-  }
 }
 
 // ── Compile ──────────────────────────────────────────────────────────────────
@@ -353,10 +160,6 @@ function populateCompileFs(moduleFs, files) {
  *   1. Fresh Clang instance  →  `-###` to get the full multi-TU build plan
  *   2. Fresh Clang instance *per source*  →  `-cc1 …` producing one object each
  *   3. Fresh LLD instance    →  `wasm-ld …` linking all objects into one binary
- *
- * A fresh instance is required for each step because browsercc is built with
- * `-s EXIT_RUNTIME`, which destroys the Emscripten runtime after callMain()
- * completes; reusing an instance for a second callMain() fails.
  *
  * @param {{
  *   sourcePaths: string[],
@@ -383,9 +186,6 @@ async function compile(request) {
 
   if (sources.length === 0) return fail('No source files to compile.');
 
-  // The bundled WASI libc++abi is built without C++ exception support. Clang
-  // otherwise enables exceptions for C++ sources, producing unresolved
-  // __cxa_* symbols when stream operations instantiate throwing paths.
   const memoryDebugMode = request.memoryDebugMode === true;
   const userFlags = [
     `-std=${std}`,
@@ -393,94 +193,31 @@ async function compile(request) {
     '-Wextra',
     ...flags,
     ...memoryDebugFlags(memoryDebugMode),
-    '-fno-exceptions',
   ];
 
-  // ── Step 1: Build-plan discovery ─────────────────────────────────────────
-  let plan;
+  let result;
   try {
-    plan = await getCompilePlan(sources, files, userFlags, outputName);
-  } catch (err) {
-    return fail(`Driver error: ${err.message}`);
-  }
-
-  let allOutput = '';
-  const capture = (s) => { allOutput += s + '\n'; };
-  const diagnosticsByPath = () => groupDiagnostics(allOutput);
-
-  // ── Step 2: Compile each translation unit ────────────────────────────────
-  const objects = new Map();
-  for (const step of plan.compileSteps) {
-    let clang;
-    try {
-      clang = await clangFactory({
-        thisProgram: 'clang++',
-        locateFile:  (f) => workerRelativeUrl(`clang/${f}`),
-        print:    capture,
-        printErr: capture,
-      });
-    } catch (err) {
-      return fail(`Clang init failed: ${err.message}`);
-    }
-
-    populateCompileFs(clang.FS, files);
-    setUpSysroot(clang, sysrootBuffer);
-    ensureParentDir(clang.FS, step.objectPath);
-
-    let exitCode;
-    try {
-      exitCode = callMainSafe(clang, step.args);
-    } catch (err) {
-      return { success: false, diagnostics: `Compiler crashed: ${err.message}\n${allOutput}`.trim(), outputPath: null, diagnosticsByPath: diagnosticsByPath() };
-    }
-
-    if (exitCode !== 0) {
-      return { success: false, diagnostics: allOutput.trim(), outputPath: null, diagnosticsByPath: diagnosticsByPath() };
-    }
-
-    try {
-      objects.set(step.objectPath, clang.FS.readFile(step.objectPath));
-    } catch (_) {
-      return { success: false, diagnostics: allOutput.trim() || 'Compiler produced no object file.', outputPath: null, diagnosticsByPath: diagnosticsByPath() };
-    }
-  }
-
-  // ── Step 3: Link all objects into one binary ─────────────────────────────
-  let lld;
-  try {
-    lld = await lldFactory({
-      thisProgram: 'wasm-ld',
-      locateFile:  (f) => workerRelativeUrl(`clang/${f}`),
-      print:    capture,
-      printErr: capture,
+    result = await compileWithWasi({
+      clang: clangModule,
+      lld: lldModule,
+      archive: sysrootBuffer,
+      sources,
+      files: files.filter((file) => file?.path && file.content != null).map((file) => ({
+        ...file, path: normalizeCompilePath(file.path),
+      })),
+      flags: userFlags,
+      outputName,
     });
   } catch (err) {
-    return fail(`LLD init failed: ${err.message}`);
+    return fail(`Compiler error: ${err.message}`);
   }
 
-  for (const [path, bytes] of objects) {
-    ensureParentDir(lld.FS, path);
-    lld.FS.writeFile(path, bytes);
+  const diagnostics = result.diagnostics.trim();
+  const diagnosticsByPath = groupDiagnostics(diagnostics);
+  if (!result.success) {
+    return { success: false, diagnostics, outputPath: null, diagnosticsByPath };
   }
-  setUpSysroot(lld, sysrootBuffer);
-  ensureParentDir(lld.FS, plan.linkStep.outputPath);
-
-  let exitCode;
-  try {
-    exitCode = callMainSafe(lld, plan.linkStep.args);
-  } catch (err) {
-    return { success: false, diagnostics: `Linker crashed: ${err.message}\n${allOutput}`.trim(), outputPath: null, diagnosticsByPath: diagnosticsByPath() };
-  }
-
-  if (exitCode !== 0) {
-    return { success: false, diagnostics: allOutput.trim(), outputPath: null, diagnosticsByPath: diagnosticsByPath() };
-  }
-
-  try {
-    compiledBinary = lld.FS.readFile(plan.linkStep.outputPath);
-  } catch (_) {
-    return { success: false, diagnostics: allOutput.trim() || 'Linker produced no output binary.', outputPath: null, diagnosticsByPath: diagnosticsByPath() };
-  }
+  compiledBinary = result.outputBytes;
 
   if (memoryDebugMode) {
     try {
@@ -497,13 +234,13 @@ async function compile(request) {
     }
   }
 
-  const outputPath = normalizeCompilePath(outputName || plan.linkStep.outputPath);
+  const outputPath = normalizeCompilePath(outputName || result.outputPath);
   return {
     success: true,
-    diagnostics: allOutput.trim(),
+    diagnostics,
     outputPath,
     outputBytes: compiledBinary,
-    diagnosticsByPath: diagnosticsByPath(),
+    diagnosticsByPath,
   };
 }
 
@@ -588,10 +325,13 @@ async function run({ stdin, vfsFiles = [], binaryBytes = null }) {
     if (useJspi) await invokeWasiStart(instance);
     else instance.exports._start();
   } catch (e) {
-    if (e && e.__wasi_exit__) {
-      exitCode = e.code;
+    if (e instanceof WebAssembly.RuntimeError && wasiRuntime.getExitCode() !== null) {
+      exitCode = wasiRuntime.getExitCode();
     } else if (isMemoryDebugRuntimeError(e)) {
       exitCode = e.exitCode;
+    } else if (typeof WebAssembly.Exception === 'function' && e instanceof WebAssembly.Exception) {
+      send({ type: 'stderr', data: 'Uncaught WebAssembly exception; the thrown value and its type are unavailable.\n' });
+      exitCode = 1;
     } else if (e instanceof WebAssembly.RuntimeError) {
       if (!memoryDebugReportSeen) {
         send({ type: 'stderr', data: `Runtime error: ${e.message}\n` });

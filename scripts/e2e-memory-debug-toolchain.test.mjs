@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import {
   createMemoryDebugImports,
@@ -10,105 +10,25 @@ import {
   memoryDebugFlags,
   unsupportedMemoryDebugImports,
 } from '../src/workers/memory-debug.mjs';
-import { parseCompilePlan } from '../src/workers/compile-plan.mjs';
+import { compileWithWasi } from '../src/workers/compiler-host.mjs';
 import { createWasiRuntime } from '../src/workers/wasi-shim.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const clangDir = path.join(repoRoot, 'dist', 'clang');
-const sysroot = fs.readFileSync(path.join(clangDir, 'sysroot.tar'));
-
-globalThis.self = globalThis;
-let toolsReady = null;
-
-function ensureTools() {
-  toolsReady ||= (async () => {
-    process.type = 'renderer';
-    await import(pathToFileURL(path.join(clangDir, 'clang.js')).href);
-    await import(pathToFileURL(path.join(clangDir, 'lld.js')).href);
-  })();
-  return toolsReady;
-}
-
-function callMain(module, args) {
-  try {
-    return module.callMain(args);
-  } catch (error) {
-    if (error?.name === 'ExitStatus') return error.status;
-    throw error;
-  }
-}
-
-function* tarContents(buffer) {
-  const data = new Uint8Array(buffer);
-  const decode = new TextDecoder();
-  let offset = 0;
-
-  while (offset + 512 <= data.length) {
-    const header = data.slice(offset, offset + 512);
-    const name = decode.decode(header.slice(0, 100)).replace(/\0.*$/, '');
-    if (!name) return;
-    const size = parseInt(decode.decode(header.slice(124, 136)).replace(/\0.*$/, '').trim(), 8) || 0;
-    yield { name, content: data.slice(offset + 512, offset + 512 + size) };
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-}
-
-function setUpSysroot(module) {
-  for (const { name, content } of tarContents(sysroot)) {
-    if (name.endsWith('/')) continue;
-    const directory = name.split('/').slice(0, -1).join('/');
-    if (directory && !module.FS.analyzePath(directory).exists) module.FS.mkdirTree(directory);
-    module.FS.writeFile(name, content);
-  }
-}
-
-async function createTool(factory, wasmName, program, capture) {
-  return factory({
-    thisProgram: program,
-    wasmBinary: fs.readFileSync(path.join(clangDir, wasmName)),
-    locateFile: (name) => path.join(clangDir, name),
-    print: capture,
-    printErr: capture,
-  });
-}
+const clangDir = process.env.COMPILER_ARTIFACT_DIR || path.join(repoRoot, 'dist', 'clang');
+const tools = Promise.all([
+  WebAssembly.compile(fs.readFileSync(path.join(clangDir, 'clang.wasm'))),
+  WebAssembly.compile(fs.readFileSync(path.join(clangDir, 'lld.wasm'))),
+]);
+const archive = fs.readFileSync(path.join(clangDir, 'sysroot.tar'));
 
 async function compileAndLink(source, flags) {
-  await ensureTools();
-  let driverOutput = '';
-  const driver = await createTool(globalThis.createClangModule, 'clang.wasm', 'clang++', (line) => {
-    driverOutput += `${line}\n`;
+  const [clang, lld] = await tools;
+  return compileWithWasi({
+    clang, lld, archive,
+    sources: ['main.cpp'],
+    files: [{ path: 'main.cpp', content: source }],
+    flags: ['-std=c++20', '-fno-exceptions', ...flags],
   });
-  driver.FS.writeFile('main.cpp', source);
-  driver.FS.mkdirTree('/lib/wasm32-wasi');
-  driver.FS.mkdirTree('/include/c++/v1');
-  driver.FS.writeFile('/lib/wasm32-wasi/crt1-command.o', new Uint8Array(0));
-  driver.FS.writeFile('/lib/wasm32-wasi/crt1-reactor.o', new Uint8Array(0));
-  assert.equal(callMain(driver, ['main.cpp', '-std=c++20', '-fno-exceptions', ...flags, '-###']), 0);
-
-  const plan = parseCompilePlan(driverOutput);
-  let compilerOutput = '';
-  const compiler = await createTool(globalThis.createClangModule, 'clang.wasm', 'clang++', (line) => {
-    compilerOutput += `${line}\n`;
-  });
-  compiler.FS.writeFile('main.cpp', source);
-  setUpSysroot(compiler);
-  compiler.FS.mkdirTree('/tmp');
-  assert.equal(callMain(compiler, plan.compileSteps[0].args), 0, compilerOutput);
-
-  let linkerOutput = '';
-  const linker = await createTool(globalThis.createLLDModule, 'lld.wasm', 'wasm-ld', (line) => {
-    linkerOutput += `${line}\n`;
-  });
-  setUpSysroot(linker);
-  linker.FS.mkdirTree('/tmp');
-  linker.FS.writeFile(plan.compileSteps[0].objectPath, compiler.FS.readFile(plan.compileSteps[0].objectPath));
-
-  const status = callMain(linker, plan.linkStep.args);
-  return {
-    status,
-    diagnostics: linkerOutput,
-    output: status === 0 ? linker.FS.readFile(plan.linkStep.outputPath) : null,
-  };
 }
 
 async function runMemoryDebugBinary(binary) {
@@ -137,7 +57,7 @@ async function runMemoryDebugBinary(binary) {
   try {
     instance.exports._start();
   } catch (error) {
-    if (error?.__wasi_exit__) exitCode = error.code;
+    if (error instanceof WebAssembly.RuntimeError && runtime.getExitCode() !== null) exitCode = runtime.getExitCode();
     else if (isMemoryDebugRuntimeError(error)) exitCode = error.exitCode;
     else if (error instanceof WebAssembly.RuntimeError) exitCode = 134;
     else throw error;
@@ -166,8 +86,8 @@ int main() {
 }
 `, memoryDebugFlags(true));
 
-  assert.equal(result.status, 0, result.diagnostics);
-  const execution = await runMemoryDebugBinary(result.output);
+  assert.equal(result.success, true, result.diagnostics);
+  const execution = await runMemoryDebugBinary(result.outputBytes);
   assert.match(execution.stdout, /before/);
   assert.match(execution.stderr, /main\.cpp:7:\d+: runtime error: out-of-bounds/);
   assert.notEqual(execution.exitCode, 0);
@@ -184,8 +104,8 @@ int main() {
 }
 `, memoryDebugFlags(true));
 
-  assert.equal(result.status, 0, result.diagnostics);
-  const execution = await runMemoryDebugBinary(result.output);
+  assert.equal(result.success, true, result.diagnostics);
+  const execution = await runMemoryDebugBinary(result.outputBytes);
   assert.match(execution.stdout, /before/);
   assert.match(execution.stderr, /vector\[\] index out of bounds/);
   assert.notEqual(execution.exitCode, 0);
@@ -201,8 +121,8 @@ int main() {
 }
 `, memoryDebugFlags(true));
 
-  assert.equal(result.status, 0, result.diagnostics);
-  const module = await WebAssembly.compile(result.output);
+  assert.equal(result.success, true, result.diagnostics);
+  const module = await WebAssembly.compile(result.outputBytes);
   const unsupported = unsupportedMemoryDebugImports(module);
   assert.equal(unsupported.length, 2);
   assert.ok(unsupported.some(({ name }) => /missing/.test(name)));
@@ -217,10 +137,10 @@ int main() {
 }
 `, memoryDebugFlags(true));
 
-  assert.equal(result.status, 0, result.diagnostics);
-  const module = await WebAssembly.compile(result.output);
+  assert.equal(result.success, true, result.diagnostics);
+  const module = await WebAssembly.compile(result.outputBytes);
   assert.deepEqual(unsupportedMemoryDebugImports(module), []);
-  const execution = await runMemoryDebugBinary(result.output);
+  const execution = await runMemoryDebugBinary(result.outputBytes);
   assert.match(execution.stdout, /safe/);
   assert.equal(execution.stderr, '');
   assert.equal(execution.exitCode, 0);

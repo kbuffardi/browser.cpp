@@ -5,11 +5,18 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
+import { getVisualTheme } from '../src/ui/themes.mjs';
+import { findMatchingExtensionId } from './browser-extension-discovery.mjs';
+import { CANARY_URL, HTTPS_CANARY_URL, startOfflineProxy } from './browser-offline-proxy.mjs';
+import { browserFeatureArgs } from './browser-smoke-options.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const distDir = path.join(repoRoot, 'dist');
+const distDir = process.env.BROWSER_SMOKE_DIST_DIR || path.join(repoRoot, 'dist');
 const target = process.argv[2] || 'chrome';
 const timeoutMs = Number(process.env.BROWSER_SMOKE_TIMEOUT_MS || 180_000);
+const trace = (message) => {
+  if (process.env.BROWSER_SMOKE_TRACE === '1') console.log(message);
+};
 
 const BROWSER_CONFIG = {
   chrome: {
@@ -310,12 +317,19 @@ async function replaceEditorText(cdp, sessionId, source) {
   );
 
   await cdp.send('Input.dispatchKeyEvent', {
-    type: 'keyDown', key: 'a', code: 'KeyA', modifiers: selectAllModifier,
+    type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65, modifiers: selectAllModifier,
   }, sessionId);
   await cdp.send('Input.dispatchKeyEvent', {
-    type: 'keyUp', key: 'a', code: 'KeyA', modifiers: selectAllModifier,
+    type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65, modifiers: selectAllModifier,
   }, sessionId);
   await cdp.send('Input.insertText', { text: source }, sessionId);
+  const contents = await evaluate(cdp, sessionId,
+    `document.getElementById('editor-container')?.__browserCppReadEditorText?.()`);
+  const normalizeIndentation = (text) => text.split('\n').map((line) => line.trim()).join('\n').trim();
+  assert(typeof contents === 'string' && normalizeIndentation(contents) === normalizeIndentation(source),
+    `Could not replace the editor contents: ${JSON.stringify(contents)}`);
 }
 
 async function selectTerminalText(cdp, sessionId, targetText = 'Compilation successful.') {
@@ -329,7 +343,7 @@ async function selectTerminalText(cdp, sessionId, targetText = 'Compilation succ
     const screen = document.querySelector('#terminal-container .xterm-screen')?.getBoundingClientRect();
     if (row < 0 || !screen || !state?.cols || !state?.rows) return null;
     const column = state.visibleLines[row].indexOf(${targetLiteral});
-    return { row, column, cols: state.cols, rows: state.rows, screen: { x: screen.x, y: screen.y, width: screen.width, height: screen.height } };
+    return { row, column, viewportY: state.viewportY, cols: state.cols, rows: state.rows, screen: { x: screen.x, y: screen.y, width: screen.width, height: screen.height } };
   })()`), `visible terminal line ${targetText}`, 5_000);
   await evaluate(cdp, sessionId,
     `document.getElementById('terminal-container')?.__browserCppClearTerminalSelection?.()`);
@@ -361,7 +375,7 @@ async function selectTerminalText(cdp, sessionId, targetText = 'Compilation succ
     `document.getElementById('terminal-container')?.__browserCppReadTerminalSelection?.() || null`),
   'logical terminal selection', 5_000);
   assert(selection?.hasSelection && selection.text.includes(targetText),
-    `Mouse drag did not select ${JSON.stringify(targetText)}: ${JSON.stringify(selection)}`);
+    `Mouse drag did not select ${JSON.stringify(targetText)}: ${JSON.stringify({ target, selection })}`);
   let paint;
   try {
     paint = await waitFor(async () => {
@@ -382,16 +396,22 @@ async function dragTerminalHeader(cdp, sessionId, deltaY) {
     const header = document.getElementById('terminal-panel-header');
     const panel = document.getElementById('terminal-panel');
     const container = document.getElementById('terminal-container');
-    if (!header || !panel || !container) return null;
-    const headerRect = header.getBoundingClientRect();
+    const title = header?.querySelector('.terminal-title > span');
+    if (!header || !panel || !container || !title) return null;
+    const titleRect = title.getBoundingClientRect();
+    const x = titleRect.left + (titleRect.width / 2);
+    const y = titleRect.top + (titleRect.height / 2);
+    const hit = document.elementFromPoint(x, y);
     return {
-      x: headerRect.left + (headerRect.width * 0.25),
-      y: headerRect.top + (headerRect.height / 2),
+      x,
+      y,
+      targetIsDraggable: !!hit && header.contains(hit) && !hit.closest('button'),
       panelHeight: panel.getBoundingClientRect().height,
       containerHeight: container.getBoundingClientRect().height,
     };
   })()`);
   assert(start, 'Terminal resize controls did not render');
+  assert(start.targetIsDraggable, 'Terminal resize title is not a draggable target');
 
   const endY = start.y + deltaY;
   await cdp.send('Input.dispatchMouseEvent', {
@@ -581,13 +601,14 @@ async function describeTargets(cdp) {
   }
 }
 
-function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} } = {}) {
+function createChromeStorageStubSource({ fakeWorker = true, stubChrome = true, workspaceFiles = {} } = {}) {
   const workspaceJson = JSON.stringify(workspaceFiles);
   return `(() => {
     const storageData = new Map();
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const workspaceBytes = new Map();
+    const workspaceModified = new Map();
     const workspaceDirs = new Set(['']);
 
     function normalizePath(value) {
@@ -621,6 +642,7 @@ function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} 
       const normalized = normalizePath(path);
       ensureDir(parentPath(normalized));
       workspaceBytes.set(normalized, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+      workspaceModified.set(normalized, Math.max(Date.now(), (workspaceModified.get(normalized) || 0) + 1));
     }
 
     function bytesFromChunk(chunk) {
@@ -665,15 +687,17 @@ function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} 
         storageData.clear();
       },
     };
-    globalThis.chrome = globalThis.chrome || {};
-    globalThis.chrome.runtime = globalThis.chrome.runtime || {};
-    globalThis.chrome.runtime.lastError = null;
-    globalThis.chrome.runtime.getURL = (p) => new URL(p, location.href).href;
-    globalThis.chrome.storage = globalThis.chrome.storage || {};
-    globalThis.chrome.storage.local = storageArea;
-    globalThis.chrome.tabs = globalThis.chrome.tabs || {};
-    globalThis.chrome.windows = globalThis.chrome.windows || {};
-    globalThis.chrome.action = globalThis.chrome.action || {};
+    if (${stubChrome ? 'true' : 'false'}) {
+      globalThis.chrome = globalThis.chrome || {};
+      globalThis.chrome.runtime = globalThis.chrome.runtime || {};
+      globalThis.chrome.runtime.lastError = null;
+      globalThis.chrome.runtime.getURL = (p) => new URL(p, location.href).href;
+      globalThis.chrome.storage = globalThis.chrome.storage || {};
+      globalThis.chrome.storage.local = storageArea;
+      globalThis.chrome.tabs = globalThis.chrome.tabs || {};
+      globalThis.chrome.windows = globalThis.chrome.windows || {};
+      globalThis.chrome.action = globalThis.chrome.action || {};
+    }
 
     function createFileHandle(path) {
       const normalized = normalizePath(path);
@@ -683,7 +707,7 @@ function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} 
         name,
         async getFile() {
           const bytes = workspaceBytes.get(normalized) || new Uint8Array(0);
-          return new File([bytes], name, { lastModified: Date.now() });
+          return new File([bytes], name, { lastModified: workspaceModified.get(normalized) || 0 });
         },
         async createWritable() {
           let staged = workspaceBytes.get(normalized) || new Uint8Array(0);
@@ -732,6 +756,7 @@ function createChromeStorageStubSource({ fakeWorker = true, workspaceFiles = {} 
         async removeEntry(childName) {
           const childPath = normalizePath(normalized ? normalized + '/' + childName : childName);
           workspaceBytes.delete(childPath);
+          workspaceModified.delete(childPath);
           workspaceDirs.delete(childPath);
         },
         async *entries() {
@@ -983,6 +1008,7 @@ int main() {
 
   const hasEditor = await evaluate(cdp, sessionId, `!!document.querySelector('.monaco-editor')`);
   assert(hasEditor, 'Monaco editor did not render');
+  trace('Hosted editor loaded.');
 
   const grownTerminal = await dragTerminalHeader(cdp, sessionId, -60);
   assert(grownTerminal.panelHeight > grownTerminal.before.panelHeight,
@@ -995,6 +1021,12 @@ int main() {
     `Dragging the terminal header down did not shrink the panel: ${JSON.stringify(shrunkTerminal)}`);
   assert(shrunkTerminal.containerHeight < shrunkTerminal.before.containerHeight,
     `Dragging the terminal header down did not shrink the terminal content: ${JSON.stringify(shrunkTerminal)}`);
+  await waitFor(async () => evaluate(cdp, sessionId, `(() => {
+    const container = document.getElementById('terminal-container');
+    const screen = container?.querySelector('.xterm-screen');
+    return !!screen && screen.getBoundingClientRect().height <= container.clientHeight + 1;
+  })()`), 'terminal grid to fit the resized panel', 5_000);
+  trace('Hosted terminal resize passed.');
 
   if (process.env.BROWSER_SMOKE_ONLY === 'terminal-resize') {
     console.log(`Terminal resize drag smoke passed: ${JSON.stringify({ grownTerminal, shrunkTerminal })}`);
@@ -1135,16 +1167,18 @@ int main() {
     const helpOutput = await waitFor(async () => {
       const output = await evaluate(cdp, sessionId,
         `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
-      return output.includes('Available commands:') && output.includes('g++') ? output : null;
+      return output.includes('Available commands:') && output.includes('Show this message') && output.trimEnd().endsWith('$')
+        ? output : null;
     }, 'real help output in terminal buffer', 5_000);
-    assert(helpOutput.includes('Run the last compiled binary'),
-      'Real help output is missing the run-command description');
+    assert(helpOutput.replace(/\n/g, '').includes('Run the last compiled binary'),
+      `Real help output is missing the run-command description: ${JSON.stringify(helpOutput)}`);
     const monochromeTerminalSelections = {
       'monochrome-light': { background: '#999999', foreground: '#000000', inactiveBackground: '#bbbbbb' },
       'monochrome-dark': { background: '#555555', foreground: '#ffffff', inactiveBackground: '#707070' },
     };
     let previousSelection = null;
     for (const themeId of ['vs', 'hc-light', 'browser-cpp-dark', 'vs-dark', 'hc-black', 'monochrome-light', 'monochrome-dark']) {
+      trace(`Checking hosted theme ${themeId}.`);
       await evaluate(cdp, sessionId, `document.querySelector('input[name="visual-theme"][value="${themeId}"]')?.click()`);
       await waitFor(async () => evaluate(
         cdp,
@@ -1156,6 +1190,12 @@ int main() {
       `${themeId} computed Monaco selection styles`, 5_000);
       assert(monacoColors?.background && monacoColors.foreground && monacoColors.inactiveBackground,
         `${themeId} Monaco selection styles were not computed`);
+      const editorSelection = getVisualTheme(themeId).editorSelection ?? getVisualTheme(themeId).selection;
+      assert(monacoColors.foregrounds?.length === 2 &&
+        monacoColors.foregrounds.every((color) => color === editorSelection.foreground),
+      `${themeId} selected Monaco text has the wrong foreground: ${JSON.stringify(monacoColors.foregrounds)}`);
+      assert(!monacoColors.unselectedStyled && monacoColors.cleared,
+        `${themeId} Monaco selection styling leaked onto unselected text`);
       if (themeId.startsWith('monochrome-')) {
         const expectedBackground = themeId === 'monochrome-light' ? '#bbbbbb' : '#555555';
         assert(monacoColors.background === expectedBackground,
@@ -1172,9 +1212,9 @@ int main() {
         })()`);
         assert(editorTextColors.length > 0, `${themeId} rendered no Monaco text spans`);
         assert(editorTextColors.every((color) => {
-          const channels = color.match(/[\\d.]+/g)?.map(Number);
+          const channels = color.match(/[\d.]+/g)?.map(Number);
           return channels?.length >= 3 && channels[0] === channels[1] && channels[1] === channels[2];
-        }), `${themeId} Monaco text contains chromatic syntax or bracket colors`);
+        }), `${themeId} Monaco text contains chromatic syntax or bracket colors: ${JSON.stringify(editorTextColors)}`);
       }
       const terminalColors = monochromeTerminalSelections[themeId] ?? monacoColors;
       if (previousSelection) {
@@ -1198,7 +1238,7 @@ int main() {
       assert(selection.theme.selectionBackground === terminalColors.background,
         `${themeId} terminal active selection background is incorrect`);
       assert(selection.theme.selectionForeground === terminalColors.foreground,
-        `${themeId} terminal selection foreground is incorrect`);
+        `${themeId} terminal selection foreground is incorrect: ${JSON.stringify({ actual: selection.theme.selectionForeground, expected: terminalColors.foreground })}`);
       assert(selection.theme.selectionInactiveBackground === terminalColors.inactiveBackground,
         `${themeId} terminal inactive selection background is incorrect`);
       assert(selection.text.includes(targetText),
@@ -1254,7 +1294,8 @@ int main() {
       return text.includes('Compiler ready') ? text : null;
     }, 'hosted compiler readiness', 120_000);
   } catch (err) {
-    const terminalText = await evaluate(cdp, sessionId, `document.getElementById('terminal-container')?.textContent || ''`);
+    const terminalText = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     const bodyText = await evaluate(cdp, sessionId, `document.body.textContent || ''`);
     throw new Error(
       `${err.message}\nHosted console:\n${consoleErrors.join('\n') || '<none>'}\nHosted terminal:\n${terminalText}\nHosted body:\n${bodyText.slice(0, 4000)}`
@@ -1389,47 +1430,23 @@ async function discoverExtensionId(cdp, userDataDir, extensionDir) {
     const prefsId = discoverExtensionIdFromPreferences(userDataDir, extensionDir);
     if (prefsId) return prefsId;
 
-    const { targetInfos } = await cdp.send('Target.getTargets');
-    const candidates = targetInfos.filter((item) => {
-      return item.url?.startsWith('chrome-extension://') &&
-        (
-          item.url.endsWith('/service-worker.js') ||
-          item.url.endsWith('/service_worker.js') ||
-          item.url.includes('/service-worker.js') ||
-          item.url.includes('/service_worker.js') ||
-          item.type === 'service_worker' ||
-          item.type === 'background_page'
-        );
-    });
-
-    let fallbackServiceWorkerId = null;
-    for (const targetInfo of candidates) {
-      const id = targetInfo.url?.match(/^chrome-extension:\/\/([^/]+)/)?.[1] || null;
-      if (!id) continue;
-      if (targetInfo.type === 'service_worker' && !fallbackServiceWorkerId) {
-        fallbackServiceWorkerId = id;
-      }
+    const { targetInfos } = await cdp.send('Target.getTargets', {}, null, 5_000);
+    return findMatchingExtensionId(targetInfos, async (targetInfo) => {
+      const { sessionId } = await cdp.send('Target.attachToTarget', {
+        targetId: targetInfo.targetId,
+        flatten: true,
+      }, null, 5_000);
       try {
-        const { sessionId } = await cdp.send('Target.attachToTarget', {
-          targetId: targetInfo.targetId,
-          flatten: true,
-        }, null, 5_000);
         await cdp.send('Runtime.enable', {}, sessionId, 5_000);
-        const manifestName = await evaluate(
+        return await evaluate(
           cdp,
           sessionId,
           'globalThis.chrome?.runtime?.getManifest?.().name || ""'
         );
+      } finally {
         await cdp.send('Target.detachFromTarget', { sessionId }, null, 5_000);
-        if (manifestName === 'browser.cpp') return id;
-      } catch {
-        // Target may disappear while Chrome starts extension service workers.
       }
-    }
-
-    if (fallbackServiceWorkerId) return fallbackServiceWorkerId;
-
-    return null;
+    });
   }, 'loaded extension ID', 30_000);
 }
 
@@ -1483,6 +1500,7 @@ async function runSmoke(cdp, sessionId) {
       capabilities.crossOriginIsolated,
     'Chromium smoke requires the existing SharedArrayBuffer stdin transport.'
   );
+  trace('Extension capabilities verified.');
 
   let ready;
   try {
@@ -1492,15 +1510,46 @@ async function runSmoke(cdp, sessionId) {
     }, 'compiler readiness', 120_000);
   } catch (err) {
     const status = await evaluate(cdp, sessionId, `document.getElementById('status-compiler')?.textContent || ''`);
-    const terminalText = await evaluate(cdp, sessionId, `document.getElementById('terminal-container')?.textContent || ''`);
+    const terminalText = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     throw new Error(
       `${err.message}\nExtension status: ${status}\nExtension terminal:\n${terminalText}\nConsole errors:\n${consoleErrors.join('\n') || '<none>'}`
     );
   }
   assert(ready.includes('Compiler ready'), `Compiler did not become ready. Last status: ${ready}`);
+  trace('Extension compiler ready.');
 
   const hasEditor = await evaluate(cdp, sessionId, `!!document.querySelector('.monaco-editor')`);
   assert(hasEditor, 'Monaco editor did not render');
+
+  await evaluate(cdp, sessionId, createChromeStorageStubSource({
+    fakeWorker: false,
+    stubChrome: false,
+    workspaceFiles: { 'main.cpp': 'int main() {}' },
+  }));
+  const fileTimestamps = await evaluate(cdp, sessionId, `(async () => {
+    const directory = await showDirectoryPicker();
+    const handle = await directory.getFileHandle('main.cpp');
+    const before = (await handle.getFile()).lastModified;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const unchanged = (await handle.getFile()).lastModified === before;
+    const writer = await handle.createWritable();
+    await writer.write('int main() {}');
+    await writer.close();
+    return { unchanged, changed: (await handle.getFile()).lastModified > before };
+  })()`, { awaitPromise: true });
+  assert(fileTimestamps.unchanged && fileTimestamps.changed,
+    `Smoke workspace file modification times are incorrect: ${JSON.stringify(fileTimestamps)}`);
+  await evaluate(cdp, sessionId, `document.getElementById('btn-open').click()`);
+  await waitFor(async () => {
+    return evaluate(cdp, sessionId,
+      `!!document.querySelector('#file-tree [data-path="main.cpp"]:not([aria-disabled="true"])')`);
+  }, 'extension workspace open', 30_000);
+  await evaluate(cdp, sessionId, `document.querySelector('#file-tree [data-path="main.cpp"]').click()`);
+  await waitFor(async () => evaluate(cdp, sessionId,
+    `document.querySelector('#tab-bar .tab.active .tab-name')?.textContent === 'main.cpp'`),
+  'extension source tab', 30_000);
+  trace('Extension workspace opened.');
 
   await replaceEditorText(cdp, sessionId, `#include <iostream>
 #include <string>
@@ -1517,22 +1566,127 @@ int main() {
   await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
 
   try {
-    await waitFor(async () => {
+    const text = await waitFor(async () => {
       const text = await evaluate(
         cdp,
         sessionId,
         `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`
       );
-      return text.includes('Compilation successful.') && text.includes('5 stream') ? text : null;
+      return text.includes('Compilation failed.') ||
+        (text.includes('Compilation successful.') && text.includes('5 stream')) ? text : null;
     }, 'stream insertion compile-and-run output', 120_000);
+    assert(!text.includes('Compilation failed.'), `Stream fixture failed:\n${text}`);
   } catch (err) {
     const status = await evaluate(cdp, sessionId, `document.getElementById('status-compiler')?.textContent || ''`);
-    const terminalText = await evaluate(cdp, sessionId, `document.getElementById('terminal-container')?.textContent || ''`);
+    const terminalText = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
     const bodyText = await evaluate(cdp, sessionId, `document.body.textContent || ''`);
     throw new Error(
       `${err.message}\nExtension status: ${status}\nExtension terminal:\n${terminalText}\nExtension body:\n${bodyText.slice(0, 4000)}\nConsole errors:\n${consoleErrors.join('\n') || '<none>'}`
     );
   }
+  trace('Extension stream compile passed.');
+
+  await replaceEditorText(cdp, sessionId, `#include <iostream>
+#include <vector>
+int main() {
+  try { throw 42; }
+  catch (int value) { std::cout << "exception-smoke " << value << '\\n'; }
+  try { std::vector<int>().at(0); }
+  catch (const std::out_of_range&) { std::cout << "range-smoke\\n"; }
+}
+`);
+  await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
+  await waitFor(async () => {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    return text.includes('exception-smoke 42') && text.includes('range-smoke') ? text : null;
+  }, 'exception compile-and-run output', 120_000);
+  await waitFor(async () => evaluate(cdp, sessionId,
+    `document.getElementById('btn-stop-run')?.disabled`), 'exception run completion', 30_000);
+  trace('Extension exception compile passed.');
+
+  const beforeLto = await evaluate(cdp, sessionId,
+    `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+  const successCount = beforeLto.split('Compilation successful.').length;
+  const outputCount = beforeLto.split('exception-smoke 42').length;
+  const sendCommand = async (command) => {
+    await evaluate(cdp, sessionId, `document.querySelector('#terminal-container .xterm-helper-textarea')?.focus()`);
+    for (const character of command) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: character }, sessionId);
+    }
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+    }, sessionId);
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+    }, sessionId);
+  };
+  await sendCommand('g++ -flto main.cpp -o exception-lto.wasm');
+  try {
+    await waitFor(async () => {
+      const text = await evaluate(cdp, sessionId,
+        `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+      return text.split('Compilation successful.').length > successCount || text.includes('Compilation failed.');
+    }, 'terminal LTO compile', Math.min(timeoutMs, 120_000));
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    assert(!text.includes('Compilation failed.'), `Terminal LTO compile failed:\n${text}`);
+  } catch (error) {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    throw new Error(`${error.message}\nTerminal:\n${text}`);
+  }
+  await sendCommand('./exception-lto.wasm');
+  await waitFor(async () => {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    return text.split('exception-smoke 42').length > outputCount;
+  }, 'terminal LTO exception output', 120_000);
+  trace('Extension LTO compile passed.');
+
+  for (const [label, source] of [
+    ['uncaught', 'int main(){throw 42;}'],
+    ['noexcept', 'void fail() noexcept {throw 42;} int main(){fail();}'],
+    ['early initializer', '#pragma clang diagnostic ignored "-Winit-priority-reserved"\nstruct T { T(){throw 42;} }; __attribute__((init_priority(100))) T value; int main(){}'],
+  ]) {
+    await waitFor(async () => evaluate(cdp, sessionId,
+      `document.getElementById('btn-stop-run')?.disabled`), `${label} setup`, 30_000);
+    const before = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    const count = before.split('C++ program terminated').length;
+    const exitCount = (before.match(/Process exited with code (?!0\.)-?\d+\./g) || []).length;
+    await replaceEditorText(cdp, sessionId, source);
+    await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
+    await waitFor(async () => {
+      const text = await evaluate(cdp, sessionId,
+        `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+      return text.split('C++ program terminated').length > count &&
+        (text.match(/Process exited with code (?!0\.)-?\d+\./g) || []).length > exitCount;
+    }, `${label} termination diagnostic`, 120_000);
+  }
+  trace('Extension termination diagnostics passed.');
+
+  await waitFor(async () => evaluate(cdp, sessionId,
+    `document.getElementById('btn-stop-run')?.disabled`), 'early handler setup', 30_000);
+  const beforeHandler = await evaluate(cdp, sessionId,
+    `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+  const handlerExitCount = beforeHandler.split('Process exited with code 42.').length;
+  await replaceEditorText(cdp, sessionId, `#include <exception>
+#include <cstdlib>
+#pragma clang diagnostic ignored "-Winit-priority-reserved"
+void handler(){std::_Exit(42);}
+struct Init { Init(){std::set_terminate(handler);} };
+__attribute__((init_priority(100))) Init init;
+int main(){throw 1;}
+`);
+  await evaluate(cdp, sessionId, `document.getElementById('btn-compile-run').click()`);
+  await waitFor(async () => {
+    const text = await evaluate(cdp, sessionId,
+      `document.getElementById('terminal-container')?.__browserCppReadTerminal?.() || ''`);
+    return text.split('Process exited with code 42.').length > handlerExitCount;
+  }, 'early user terminate handler', 120_000);
+  trace('Extension early terminate handler passed.');
 
   assert(consoleErrors.length === 0, `Browser console errors were reported:\n${consoleErrors.join('\n')}`);
 
@@ -1541,6 +1695,10 @@ int main() {
 
 async function main() {
   assert(fs.existsSync(path.join(distDir, 'manifest.json')), 'dist/manifest.json is missing. Run `npm run build` first.');
+  const offline = process.env.BROWSER_SMOKE_OFFLINE === '1';
+  assert(!offline || process.env.BROWSER_SMOKE_ONLY === 'extension',
+    'Offline smoke requires BROWSER_SMOKE_ONLY=extension.');
+  const featureArgs = browserFeatureArgs(target, process.env);
 
   const browserPath = findBrowserExecutable(target);
   const browserFamily = browserFamilyLabel(browserPath);
@@ -1548,6 +1706,7 @@ async function main() {
   const userDataDir = path.join(tempRoot, 'profile');
   const extensionDir = path.join(tempRoot, 'extension');
   fs.cpSync(distDir, extensionDir, { recursive: true });
+  const offlineProxy = offline ? await startOfflineProxy() : null;
   const args = [
     '--remote-debugging-pipe',
     `--user-data-dir=${userDataDir}`,
@@ -1560,11 +1719,22 @@ async function main() {
     '--enable-logging=stderr',
     '--v=1',
     '--vmodule=extensions=2,extension*=2,chrome/browser/extensions=2',
+    ...featureArgs,
     'about:blank',
   ];
+  if (featureArgs.length) console.log('Brave File System Access API enabled for this temporary profile.');
 
   if (process.env.BROWSER_SMOKE_HEADLESS === '1') {
     args.unshift('--headless=new');
+  }
+  if (offlineProxy) {
+    args.unshift(
+      `--proxy-server=${offlineProxy.url}`,
+      '--proxy-bypass-list=<-loopback>',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+      '--disable-quic',
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
+    );
   }
 
   const proc = spawn(browserPath, args, {
@@ -1578,15 +1748,39 @@ async function main() {
   });
 
   const cdp = new CDPPipe(proc);
+  const progress = (message) => console.log(message);
   try {
     await cdp.send('Target.setDiscoverTargets', { discover: true });
     const version = await cdp.send('Browser.getVersion');
-    await runHostedSmoke(cdp);
+    if (offlineProxy) {
+      for (const [url, seen] of [
+        [CANARY_URL, offlineProxy.sawCanary],
+        [HTTPS_CANARY_URL, offlineProxy.sawHttpsCanary],
+      ]) {
+        const { targetId } = await cdp.send('Target.createTarget', { url });
+        try {
+          await waitFor(seen, `offline proxy canary ${url}`, 15_000);
+        } finally {
+          await cdp.send('Target.closeTarget', { targetId });
+        }
+      }
+      progress('Offline proxy blocked HTTP and HTTPS canaries.');
+    }
     let extensionId;
+    let extensionDiscoveryError;
     try {
       extensionId = await discoverExtensionId(cdp, userDataDir, extensionDir);
+      progress('Discovered unpacked extension.');
     } catch (err) {
-      if (target === 'chrome') {
+      extensionDiscoveryError = err;
+      progress(`Extension discovery failed: ${err.message}`);
+    }
+    if (process.env.BROWSER_SMOKE_ONLY !== 'extension') {
+      await runHostedSmoke(cdp);
+      progress('Hosted browser smoke passed.');
+    }
+    if (extensionDiscoveryError) {
+      if (target === 'chrome' && process.env.BROWSER_SMOKE_ONLY !== 'extension') {
         const hosted = await runHostedSmoke(cdp, { realRun: true });
         console.log(`${target} smoke test passed in hosted fallback mode.`);
         console.log(`Browser: ${version.product}`);
@@ -1603,13 +1797,14 @@ async function main() {
         const prefs = describeExtensionPreferences(userDataDir);
         const targets = await describeTargets(cdp);
         throw new Error(
-          `${err.message}\nExtension preferences:\n${prefs}\nCDP targets:\n${targets}`
+          `${extensionDiscoveryError.message}\nExtension preferences:\n${prefs}\nCDP targets:\n${targets}`
         );
       }
     }
     let sessionId;
     try {
       sessionId = await openExtensionPage(cdp, extensionId);
+      progress('Opened unpacked extension page.');
       const capabilities = await runSmoke(cdp, sessionId);
 
       console.log(`${target} smoke test passed.`);
@@ -1618,7 +1813,7 @@ async function main() {
       console.log(`User agent: ${capabilities.userAgent}`);
       console.log(`Extension ID: ${extensionId}`);
     } catch (err) {
-      if (target !== 'chrome') throw err;
+      if (target !== 'chrome' || process.env.BROWSER_SMOKE_ONLY === 'extension') throw err;
       const hosted = await runHostedSmoke(cdp, { realRun: true });
       console.log(`${target} smoke test passed in hosted fallback mode.`);
       console.log(`Browser: ${version.product}`);
@@ -1632,6 +1827,10 @@ async function main() {
       console.log(`Extension ID: <hosted-fallback>`);
       return;
     }
+  } catch (error) {
+    await waitForExit(proc, 1_000);
+    const stderr = browserStderr.trim().slice(-8_000);
+    throw new Error(`${error.message}${stderr ? `\nBrowser stderr:\n${stderr}` : ''}`, { cause: error });
   } finally {
     try {
       await cdp.send('Browser.close', {}, null, 5_000);
@@ -1640,6 +1839,7 @@ async function main() {
       proc.kill();
       await waitForExit(proc);
     }
+    if (offlineProxy) await offlineProxy.close();
     await removeDirectoryBestEffort(tempRoot);
   }
 }
