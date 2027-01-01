@@ -24,7 +24,7 @@ npm install
 
 ### 2 – Fetch the pinned WASM toolchain
 
-The 0.7.0 toolchain transition is in progress. Fetch the pinned compiler,
+The 0.7.1 release uses the pinned compiler,
 linker and sysroot, which are not stored in this repository:
 
 ```bash
@@ -102,10 +102,10 @@ browser.cpp/
 
 ### Compile & run pipeline
 
-The compiler worker and WASI-hosted toolchain integration are being updated for
-0.7.0. The output program runs via the WASI shim, with output sent to the
+The compiler worker and WASI-hosted toolchain integration are included in
+0.7.1. The output program runs via the WASI shim, with output sent to the
 terminal. The real worker, offline path, and exception matrix must pass the
-release gates before this transition is considered complete.
+release gates before publication.
 
 ---
 

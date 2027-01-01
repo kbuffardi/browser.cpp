@@ -181,7 +181,25 @@ test('e2e: release workflows package after automated checks without manual evide
   }
   assert.doesNotMatch(releaseWorkflow, /tested_commit|tested_artifact_sha256|brave_evidence|chromium_evidence/);
   assert.match(releaseWorkflow, /gh release (?:upload|create)/);
-  assert.match(candidateWorkflow, /uses: actions\/upload-artifact@v4/);
+  assert.match(candidateWorkflow, /uses: actions\/upload-artifact@v7/);
+});
+
+test('e2e: workflows use Node 24-compatible GitHub actions', () => {
+  const workflowPaths = [ciWorkflowPath, releaseCandidateWorkflowPath, releaseWorkflowPath];
+
+  for (const workflowPath of workflowPaths) {
+    const workflow = fs.readFileSync(workflowPath, 'utf8');
+    assert.match(workflow, /uses: actions\/checkout@v7/, `${workflowPath} must use checkout v7`);
+    assert.match(workflow, /uses: actions\/setup-node@v7/, `${workflowPath} must use setup-node v7`);
+    assert.doesNotMatch(
+      workflow,
+      /uses: actions\/(?:checkout|setup-node|upload-artifact)@v4\b/,
+      `${workflowPath} must not use Node 20 action releases`
+    );
+  }
+
+  const candidateWorkflow = fs.readFileSync(releaseCandidateWorkflowPath, 'utf8');
+  assert.match(candidateWorkflow, /uses: actions\/upload-artifact@v7/);
 });
 
 test('e2e: Ubuntu browser smoke gates retain sandboxing and require real extensions', () => {
