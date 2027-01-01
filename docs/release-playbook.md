@@ -120,7 +120,7 @@ Brave support requires the documented File System Access API opt-in. The
 packaged Chrome 137 proxy smoke supports the declared minimum but does not
 replace manual acceptance.
 
-Firefox is unsupported for 0.7.0. No Firefox package, AMO submission, or signed
+Firefox remains unsupported for 0.7.1. No Firefox package, AMO submission, or signed
 XPI is part of the release. Firefox source is retained for migration and a
 future removal follow-up. Store submission and post-publication installation
 checks remain human-owned.
